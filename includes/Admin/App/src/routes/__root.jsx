@@ -7,6 +7,7 @@ import { validateFilterSearch } from '@/config/filterConfig';
 import { isDateRangeEnabledRoute, isFilterEnabledRoute } from '@/utils/routeUtils';
 import NotFoundModal from '@/components/Common/NotFoundModal';
 import { RootPendingSkeleton } from '@/components/Common/RootPendingSkeleton';
+import { PendingSkeleton } from '@/components/Common/PendingSkeleton';
 import { BurstToastContainer } from '@/components/Common/Toast/ToastContainer';
 import useShareableLinkStore from '@/store/useShareableLinkStore';
 import { useTourStore } from '@/store/useTourStore';
@@ -50,17 +51,21 @@ const RootComponent = () => {
 		<ErrorBoundary>
 			<Header />
 
-			<Suspense fallback={<div className="p-4">Loading...</div>}>
-				{ isStory ? (
+			{ isStory ? (
+				<Suspense fallback={null}>
 					<Outlet />
-				) : (
-					<div className="mx-auto flex max-w-(--breakpoint-2xl)">
-						<div className="grid-rows-auto p-3  grid min-h-full w-full grid-cols-12 gap-3 @lg:py-5 @lg:px-10 @lg:gap-5 relative">
+				</Suspense>
+			) : (
+				<div className="mx-auto flex max-w-(--breakpoint-2xl)">
+					<div className="grid-rows-auto p-3  grid min-h-full w-full grid-cols-12 gap-3 @lg:py-5 @lg:px-10 @lg:gap-5 relative">
+
+						{/* Inside the grid, so the skeleton blocks keep their place. */}
+						<Suspense fallback={<PendingSkeleton />}>
 							<Outlet />
-						</div>
+						</Suspense>
 					</div>
-				) }
-			</Suspense>
+				</div>
+			) }
 
 			{( tourActive || isResumeModalOpen ) && (
 				<Suspense fallback={null}>

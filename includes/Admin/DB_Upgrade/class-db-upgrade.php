@@ -19,6 +19,7 @@ class DB_Upgrade {
 	use Admin_Helper;
 	use Database_Helper;
 	use Helper;
+	use Page_Dictionary_Seed;
 	use Sanitize;
 
 	/**
@@ -26,7 +27,7 @@ class DB_Upgrade {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.5';
+	public const BUILD = '3.7.6';
 
 	private int $cron_interval = MINUTE_IN_SECONDS;
 
@@ -45,7 +46,7 @@ class DB_Upgrade {
 	 * pending, db_upgrades_complete() stays true, so a long-running task (a
 	 * table rebuild, a per-url re-key) does not switch off the fast paths.
 	 */
-	private const NON_BLOCKING_UPGRADES = [ 'drop_legacy_columns', 'repair_superseded_page_ids' ];
+	private const NON_BLOCKING_UPGRADES = [ 'drop_legacy_columns', 'repair_superseded_page_ids', 'statistics_page_url_id', 'repair_page_url_ids', 'repair_page_url_languages' ];
 	/**
 	 * Columns the 3.7.0 migration stopped using, per table (without prefix),
 	 * dropped by upgrade_drop_legacy_columns(). Ordered small to large, so
@@ -61,6 +62,12 @@ class DB_Upgrade {
 	 * upgrade batch, the denominator of the progress notice.
 	 */
 	private const BATCH_TOTAL_OPTION = 'burst_upgrade_batch_total';
+	/**
+	 * Returned by a run_watermarked_batch() completion step that put itself
+	 * off (e.g. an index build that lost its lock wait): the task stays
+	 * pending without spending an attempt of its retry budget.
+	 */
+	public const COMPLETION_DEFERRED = 'deferred';
 	/**
 	 * State of repair_superseded_page_ids: consecutive failed merges (its
 	 * retry budget), the orphan-id count of the first iteration (the
@@ -106,6 +113,8 @@ class DB_Upgrade {
 		'statistics_page_id',
 		'backfill_page_urls',
 		'repair_superseded_page_ids',
+		'statistics_page_url_id',
+		'repair_page_url_ids',
 	];
 
 	/**
@@ -132,6 +141,77 @@ class DB_Upgrade {
 		// Priority 9: duplicate lookup names must be gone before
 		// Statistics::install_statistics_table() (10) adds the unique index.
 		add_action( 'burst_install_tables', [ $this, 'dedupe_lookup_tables' ], 9 );
+	}
+
+	/**
+	 * Run page dictionary SQL through the existing bounded batch lifecycle.
+	 * A server or table that cannot add the column instantly completes the
+	 * task as held instead of stalling it; arm_page_url_id_maintenance()
+	 * resumes it. While the read index build waits out its backoff, the task
+	 * skips its turn without spending an attempt.
+	 *
+	 * @param string $slug Initial migration or maintenance task.
+	 */
+	private function upgrade_page_url_ids( string $slug ): void {
+		$migration = new Page_Url_Id_Migration( Page_Url_Id_Migration::REPAIR_TASK === $slug );
+		if ( $migration->hold_if_unsupported() ) {
+			$this->complete_watermarked_task( $slug );
+			return;
+		}
+		if ( $migration->index_build_deferred() ) {
+			return;
+		}
+		$this->run_watermarked_batch(
+			$slug,
+			'burst_statistics',
+			'burst_page_url_id_batch_size',
+			25000,
+			[ $migration, 'backfill' ],
+			[ $migration, 'complete' ],
+			false,
+			[ $migration, 'prepare' ]
+		);
+		// The table refused the instant column add in this batch: hold it
+		// like an unsupported server, rather than failing it until stalled.
+		if ( $migration->held_in_run() ) {
+			$this->complete_watermarked_task( $slug );
+		}
+	}
+
+	/**
+	 * Daily: resume a held migration once the server supports instant DDL, or
+	 * arm the repair from where the last run stopped when a newer hit still
+	 * lacks its dictionary reference. Nothing is armed on a day without such
+	 * hits, so the progress notice only shows while there is work.
+	 *
+	 * Once a day by its own stamp rather than by the burst_daily hook: a site
+	 * whose cron never fires reaches the dispatcher through
+	 * ensure_upgrade_scheduled(), and a held migration would otherwise stay
+	 * held forever there.
+	 */
+	private function arm_page_url_id_maintenance(): void {
+		if ( (bool) get_option( 'burst_db_upgrade_' . Page_Url_Id_Migration::TASK ) || (bool) get_option( 'burst_db_upgrade_' . Page_Url_Id_Migration::REPAIR_TASK ) ) {
+			return;
+		}
+		$migration = new Page_Url_Id_Migration();
+		if ( ! $migration->probe_due() ) {
+			return;
+		}
+		$migration->mark_probed();
+		if ( $migration->can_resume() ) {
+			// Armed first, so a request that dies in between leaves the hold
+			// in place; the armed task then keeps the dispatcher going, and
+			// prepare() holds it again if the table still refuses the add.
+			$this->arm_db_upgrade( Page_Url_Id_Migration::TASK );
+			$migration->release_hold();
+			return;
+		}
+		$start = $migration->repair_start();
+		if ( null === $start ) {
+			return;
+		}
+		update_option( 'burst_db_upgrade_' . Page_Url_Id_Migration::REPAIR_TASK . '_last_id', $start, false );
+		$this->arm_db_upgrade( Page_Url_Id_Migration::REPAIR_TASK );
 	}
 
 	/**
@@ -193,7 +273,19 @@ class DB_Upgrade {
 		if ( ! isset( $_GET['page'] ) || 'burst' !== $_GET['page'] || wp_doing_cron() ) {
 			return false;
 		}
-		return $this->has_pending_db_upgrade() && $this->has_admin_access();
+		if ( ! $this->has_admin_access() ) {
+			return false;
+		}
+		if ( $this->has_pending_db_upgrade() ) {
+			return true;
+		}
+		// A held migration has no armed task, so the pending flag is off while
+		// it waits for a server upgrade; without this a site whose cron never
+		// fires would never reach the dispatcher to resume it. Only once its
+		// daily probe is due: the hold cannot change in between, and every
+		// other dashboard load would spawn an idle iteration.
+		$migration = new Page_Url_Id_Migration();
+		return $migration->is_held() && $migration->probe_due();
 	}
 
 	/**
@@ -516,6 +608,8 @@ class DB_Upgrade {
 			return false;
 		}
 		set_transient( 'burst_upgrade_running', true, 60 );
+		// Daily maintenance enters the same dispatcher, with no separate retry loop.
+		$this->arm_page_url_id_maintenance();
 		$do_upgrade = $this->next_free_upgrade();
 
 		// Align before any dictionary task: a collation mismatch is a typical
@@ -539,6 +633,12 @@ class DB_Upgrade {
 		\Burst\burst_loader()->admin->tasks->schedule_task_validation();
 		// only one upgrade at a time.
 		if ( $do_upgrade ) {
+			if ( in_array( $do_upgrade, [ Page_Url_Id_Migration::TASK, Page_Url_Id_Migration::REPAIR_TASK ], true ) ) {
+				$this->upgrade_page_url_ids( $do_upgrade );
+			}
+			if ( Page_Url_Language_Repair::TASK === $do_upgrade ) {
+				$this->upgrade_page_url_languages();
+			}
 			if ( 'bounces' === $do_upgrade ) {
 				$this->upgrade_bounces();
 			}
@@ -871,6 +971,15 @@ class DB_Upgrade {
 					// see NON_BLOCKING_UPGRADES.
 					'repair_superseded_page_ids',
 				],
+				'3.7.6'   => [
+					Page_Url_Id_Migration::TASK,
+					Page_Url_Id_Migration::REPAIR_TASK,
+					// Give back the dictionary rows the sweep claimed for the
+					// wrong translation while canonical_page_path() resolved
+					// permalinks in the language of the request. Non-blocking,
+					// see NON_BLOCKING_UPGRADES.
+					Page_Url_Language_Repair::TASK,
+				],
 			]
 		);
 
@@ -1043,23 +1152,64 @@ class DB_Upgrade {
 	}
 
 	/**
+	 * Apply the existing retry budget to a failed batch or checkpoint write.
+	 *
+	 * @param string $slug Upgrade task slug.
+	 * @param int    $attempts Attempts at the current watermark.
+	 * @param string $error Failure detail.
+	 */
+	private function record_watermarked_failure( string $slug, int $attempts, string $error ): void {
+		self::error_log( "db upgrade {$slug} failed: " . $error );
+		if ( $attempts >= self::TASK_MAX_ATTEMPTS ) {
+			$this->mark_task_stalled( $slug, $attempts, $error );
+		}
+	}
+
+	/**
+	 * Run the task's completion step, then clean the task up. A completion
+	 * step that returns false leaves the task pending for the retry budget;
+	 * one that returns COMPLETION_DEFERRED put itself off to a later moment,
+	 * which is not a failure, so the task stays pending with its attempts
+	 * reset. Any other value (void steps return null) completes the task.
+	 *
+	 * @param string        $slug        Task slug.
+	 * @param int           $attempts    Attempts at the current watermark.
+	 * @param callable|null $on_complete Optional completion step.
+	 */
+	private function finish_watermarked_task( string $slug, int $attempts, ?callable $on_complete ): void {
+		global $wpdb;
+		$completed = null === $on_complete ? true : $on_complete();
+		if ( self::COMPLETION_DEFERRED === $completed ) {
+			delete_option( "burst_db_upgrade_{$slug}_attempts" );
+			return;
+		}
+		if ( false === $completed ) {
+			$this->record_watermarked_failure( $slug, $attempts, '' !== $wpdb->last_error ? $wpdb->last_error : __( 'The upgrade completion step failed.', 'burst-statistics' ) );
+			return;
+		}
+		$this->complete_watermarked_task( $slug );
+	}
+
+	/**
 	 * Shared mechanics for a watermark-batched upgrade task: read the
 	 * `_last_id` watermark, apply the batch-size filter, run one bounded batch
 	 * via $run_batch, and either advance the watermark (writing the progress
 	 * transient for the dashboard notice) or clean the task up when the
-	 * watermark passes MAX(ID) of $watermark_table. Per-task prerequisites and
-	 * self-heal guards stay in the task methods; only the batch SQL and an
-	 * optional completion step differ per task.
+	 * watermark passes the upper ID bound: MAX(ID) of $watermark_table, or the
+	 * bound $prepare returns. Per-task prerequisites and self-heal guards stay
+	 * in the task methods; only the batch SQL and an optional completion step
+	 * differ per task.
 	 *
 	 * @param string        $slug                    Task slug, without the burst_db_upgrade_ prefix.
 	 * @param string        $watermark_table         Table whose MAX(ID) bounds the watermark (without the WP prefix).
 	 * @param string        $batch_filter            Filter name for the per-iteration batch size.
 	 * @param int           $batch_size              Default number of ids per iteration.
 	 * @param callable      $run_batch               function( int $last_id, int $end_id ): int|false — runs one bounded, idempotent batch.
-	 * @param callable|null $on_complete             Runs once when the watermark passes MAX(ID), before cleanup.
+	 * @param callable|null $on_complete             Runs once when the watermark passes MAX(ID), before cleanup. Returning false keeps the task pending for a retry, COMPLETION_DEFERRED defers it without spending an attempt.
 	 * @param bool          $schedule_next_iteration Schedule the next burst_upgrade_iteration after an advancing batch — for tasks running outside the free dispatcher loop (the pro iteration), which schedules no follow-up itself.
+	 * @param callable|null $prepare Optional setup returning a fixed upper ID bound, or false to retry.
 	 */
-	protected function run_watermarked_batch( string $slug, string $watermark_table, string $batch_filter, int $batch_size, callable $run_batch, ?callable $on_complete = null, bool $schedule_next_iteration = false ): void {
+	protected function run_watermarked_batch( string $slug, string $watermark_table, string $batch_filter, int $batch_size, callable $run_batch, ?callable $on_complete = null, bool $schedule_next_iteration = false, ?callable $prepare = null ): void {
 		global $wpdb;
 		$watermark_option = "burst_db_upgrade_{$slug}_last_id";
 		$attempts_option  = "burst_db_upgrade_{$slug}_attempts";
@@ -1084,25 +1234,25 @@ class DB_Upgrade {
 
 		$end_id     = $last_id + $batch_size;
 		$table_name = $wpdb->prefix . $this->validate_table_name( $watermark_table );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name validated above.
-		$max_id = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$table_name}" );
-
-		$result = $run_batch( $last_id, $end_id );
+		if ( null !== $prepare ) {
+			$max_id = $prepare();
+			if ( false !== $max_id ) {
+				$end_id = min( $end_id, (int) $max_id );
+			}
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name validated above.
+			$max_id = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$table_name}" );
+		}
+		$result = false === $max_id ? false : $run_batch( $last_id, $end_id );
 
 		if ( $result === false ) {
 			$error = ! empty( $wpdb->last_error ) ? $wpdb->last_error : 'database query returned false';
-			self::error_log( "db upgrade {$slug} failed: " . $error );
-			if ( $attempts >= self::TASK_MAX_ATTEMPTS ) {
-				$this->mark_task_stalled( $slug, $attempts, $error );
-			}
+			$this->record_watermarked_failure( $slug, $attempts, $error );
 			return;
 		}
 
 		if ( $end_id >= $max_id ) {
-			if ( null !== $on_complete ) {
-				$on_complete();
-			}
-			$this->complete_watermarked_task( $slug );
+			$this->finish_watermarked_task( $slug, $attempts, $on_complete );
 			return;
 		}
 
@@ -1112,14 +1262,17 @@ class DB_Upgrade {
 		// burns thousands of empty one-minute iterations before touching a
 		// real row — days in which every fast path stays disabled. One
 		// indexed MIN() seek per iteration buys skipping any gap in one step.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name validated above.
-		$next_id = $wpdb->get_var( $wpdb->prepare( "SELECT MIN(ID) FROM {$table_name} WHERE ID > %d", $end_id ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Upgrade-only primary-key gap lookup.
+		$next_id = null !== $prepare
+			? $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(ID) FROM %i WHERE ID > %d AND ID <= %d', $table_name, $end_id, $max_id ) )
+			: $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(ID) FROM %i WHERE ID > %d', $table_name, $end_id ) );
+		if ( null !== $prepare && '' !== $wpdb->last_error ) {
+			$this->record_watermarked_failure( $slug, $attempts, $wpdb->last_error );
+			return;
+		}
 		if ( null === $next_id ) {
 			// Nothing beyond this window (rows deleted since MAX(ID) was read).
-			if ( null !== $on_complete ) {
-				$on_complete();
-			}
-			$this->complete_watermarked_task( $slug );
+			$this->finish_watermarked_task( $slug, $attempts, $on_complete );
 			return;
 		}
 		$watermark = max( $end_id, (int) $next_id - 1 );
@@ -1753,46 +1906,6 @@ class DB_Upgrade {
 	}
 
 	/**
-	 * One window of the page dictionary seed: one row per distinct page_url
-	 * in the statistics ID range, carrying the WP post id the url belonged
-	 * to. The post id per url comes from the hits that carry a real one. Two
-	 * kinds of stored ids are not: archive hits (their queried object id is
-	 * a term or user, see archive_page_types()) and the static front page id
-	 * on any other url (a legacy resolver fallback for unresolved urls). Both
-	 * count as 0 here, so such a url keeps page_id 0 and its hits get the
-	 * negative dictionary id in the page_id backfill. Shared by the 3.7.0
-	 * seed and the 3.7.1 backfill.
-	 *
-	 * @param int $last_id Exclusive lower bound of the statistics ID window.
-	 * @param int $end_id  Inclusive upper bound of the statistics ID window.
-	 * @return int|bool Rows affected, or false on a query error.
-	 */
-	private function seed_page_urls_batch( int $last_id, int $end_id ): int|bool {
-		global $wpdb;
-		$front_id               = (int) get_option( 'page_on_front' );
-		$protected              = $this->protected_front_page_paths( $front_id );
-		$types                  = $this->archive_page_types();
-		$type_placeholders      = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
-		$protected_placeholders = implode( ', ', array_fill( 0, count( $protected ), '%s' ) );
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- placeholder lists built from fixed-length arrays, every value prepared.
-		return $wpdb->query(
-			$wpdb->prepare(
-				"INSERT INTO {$wpdb->prefix}burst_page_urls (page_url, page_id)
-				SELECT page_url, MAX(GREATEST(IF(
-					page_type IN ({$type_placeholders})
-					OR ( %d > 0 AND page_id = %d AND page_url NOT IN ({$protected_placeholders}) ),
-					0, page_id
-				), 0)) FROM {$wpdb->prefix}burst_statistics
-				WHERE ID > %d AND ID <= %d AND page_url != '' AND page_type != '404'
-				GROUP BY page_url
-				ON DUPLICATE KEY UPDATE page_id = GREATEST(page_id, VALUES(page_id))",
-				array_merge( $types, [ $front_id, $front_id ], $protected, [ $last_id, $end_id ] )
-			)
-		);
-        // phpcs:enable
-	}
-
-	/**
 	 * Rewrite the historic statistics rows that do not fit the page_id key
 	 * space (see rewrite_statistics_page_ids_batch()): page_id = 0 rows get
 	 * the negative dictionary id of their url so page queries can group on
@@ -1821,6 +1934,34 @@ class DB_Upgrade {
 			25000,
 			fn( int $last_id, int $end_id ) => $this->rewrite_statistics_page_ids_batch( $last_id, $end_id )
 		);
+	}
+
+	/**
+	 * Advance the repair of dictionary rows a translation claimed from its
+	 * sibling, and close the task once its walk is finished.
+	 *
+	 * A run that stopped on a failed query spends the task's retry budget, and
+	 * once it is spent the task is marked stalled, so upgrade() retries it daily
+	 * instead of every minute. Any other run (waiting for the dictionary, out of
+	 * time with rows left) resets the budget: it counts consecutive failures.
+	 */
+	private function upgrade_page_url_languages(): void {
+		$repair = new Page_Url_Language_Repair();
+		if ( $repair->run() ) {
+			$this->complete_watermarked_task( Page_Url_Language_Repair::TASK );
+			return;
+		}
+
+		$attempts_option = 'burst_db_upgrade_' . Page_Url_Language_Repair::TASK . '_attempts';
+		if ( '' === $repair->failure() ) {
+			delete_option( $attempts_option );
+			$this->clear_task_stalled( Page_Url_Language_Repair::TASK );
+			return;
+		}
+
+		$attempts = (int) get_option( $attempts_option, 0 ) + 1;
+		update_option( $attempts_option, $attempts, false );
+		$this->record_watermarked_failure( Page_Url_Language_Repair::TASK, $attempts, $repair->failure() );
 	}
 
 	/**
@@ -2146,27 +2287,6 @@ class DB_Upgrade {
 		);
         // phpcs:enable
 		return false === $result ? false : (int) $result;
-	}
-
-	/**
-	 * The url paths that identify the static front page in the dictionary:
-	 * "/" and, when it differs (subdirectory installs), the front page's
-	 * permalink path. These rows keep their post id whatever hits they
-	 * carry: the homepage is also rendered as an archive or search result,
-	 * and stray archive-typed hits on "/" must not strip it of its id.
-	 *
-	 * @param int $front_id The page_on_front post id, 0 when posts show on front.
-	 * @return string[]
-	 */
-	protected function protected_front_page_paths( int $front_id ): array {
-		$protected = [ '/' ];
-		if ( $front_id > 0 ) {
-			$front_path = $this->canonical_page_path( $front_id );
-			if ( '' !== $front_path ) {
-				$protected[] = $front_path;
-			}
-		}
-		return array_values( array_unique( $protected ) );
 	}
 
 	/**

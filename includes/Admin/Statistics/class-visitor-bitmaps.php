@@ -41,7 +41,7 @@ class Visitor_Bitmaps {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.5';
+	public const BUILD = '3.7.6';
 
 	private const SCOPE_SITE = 'site';
 	private const SCOPE_PAGE = 'page';
@@ -1110,11 +1110,16 @@ class Visitor_Bitmaps {
 		if ( $end_in_tail ) {
 			$tail_start = max( $start, $today->getTimestamp() );
 			if ( ! empty( $page_ids ) ) {
-				// Integers only, cast in page_grain_ids_for_url().
-				$page_id_list = implode( ',', array_map( 'intval', $page_ids ) );
+				// Integers only, cast in page_grain_ids_for_url(). Under
+				// dictionary reads the row query matches the url's current
+				// identity, the first id (see Page_Url_Read_Selection).
+				$selection = new Page_Url_Read_Selection();
+				$page_sql  = $selection->is_enabled()
+					? $selection->identity_in_sql( 'st', [ $page_ids[0] ] )
+					: 'st.page_id IN (' . implode( ',', array_map( 'intval', $page_ids ) ) . ')';
                 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integer id list.
 				$tail_sql = $wpdb->prepare(
-					"SELECT DISTINCT uid_id FROM {$wpdb->prefix}burst_statistics WHERE time >= %d AND time <= %d AND uid_id > 0 AND page_type != '404' AND page_id IN ({$page_id_list})",
+					"SELECT DISTINCT st.uid_id FROM {$wpdb->prefix}burst_statistics st WHERE st.time >= %d AND st.time <= %d AND st.uid_id > 0 AND st.page_type != '404' AND {$page_sql}",
 					$tail_start,
 					$end
 				);

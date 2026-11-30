@@ -1072,6 +1072,10 @@ const ChatAssistantModal = ({ isOpen, onClose }: ChatAssistantModalProps ) => {
 														</code>
 													);
 												},
+
+												// Never render images: the answer can echo visitor-controlled
+												// text, and an image URL would send data out without a click.
+												img: () => null,
 												a: ({ href, children }) => {
 													const isInternal = isBurstAdminLink( href );
 													const handleClick = ( e: React.MouseEvent<HTMLAnchorElement> ) => {

@@ -13,6 +13,7 @@ use Burst\Admin\Data_Sharing\Data_Collectors\Settings_Data;
 use Burst\Admin\Data_Sharing\Data_Collectors\Goals_Data;
 use Burst\Admin\Data_Sharing\Data_Collectors\Environment_Data;
 use Burst\Admin\Data_Sharing\Data_Collectors\Ai_Chat_Data;
+use Burst\Admin\Data_Sharing\Data_Collectors\Features_Data;
 use Burst\Traits\Helper;
 
 /**
@@ -56,6 +57,7 @@ class Data_Aggregation {
 			'email_reports' => new Reports_Data( $this->capture_data_from ),
 			'metrics'       => new Metrics_Data( $this->capture_data_from, $this->capture_data_to ),
 			'ai_chat'       => new Ai_Chat_Data(),
+			'features'      => new Features_Data( $this->capture_data_from, $this->capture_data_to ),
 		];
 	}
 
@@ -107,6 +109,12 @@ class Data_Aggregation {
 						'table_count'   => 0,
 					],
 					'query_stats'        => [],
+					'ai_crawler'         => [
+						'active_source' => 'none',
+						'training'      => 0,
+						'indexing'      => 0,
+						'live_fetch'    => 0,
+					],
 				];
 
 			case 'ai_chat':

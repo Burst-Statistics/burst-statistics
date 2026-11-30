@@ -20,5 +20,6 @@
       "@/*": ["src/*"]
     }
   },
-  "include": ["src", "src/global.d.ts", "src/types"]
+  "include": ["src", "src/global.d.ts", "src/types"],
+  "exclude": ["src/**/*.stories.tsx"]
 }

@@ -44,17 +44,20 @@ class Green_Hosting_Badge_Block {
 	public function register_block(): void {
 		wp_register_script(
 			'burst-green-hosting-badge-block-editor',
-			plugins_url( 'blocks/green-hosting-badge.js', __FILE__ ),
+			plugins_url( 'blocks/green-hosting-badge/index.js', __FILE__ ),
 			[ 'wp-blocks', 'wp-element', 'wp-i18n', 'wp-block-editor', 'wp-server-side-render' ],
 			BURST_VERSION,
 			true
 		);
 		wp_set_script_translations( 'burst-green-hosting-badge-block-editor', 'burst-statistics', BURST_PATH . '/languages' );
 
+		// The name, the editor metadata and the editor script handle come from
+		// blocks/green-hosting-badge/block.json. Wordpress.org lists a plugin's
+		// blocks from its block.json files only, so a block registered by name
+		// here would be missing from the plugin page.
 		register_block_type(
-			self::BLOCK_NAME,
+			__DIR__ . '/blocks/green-hosting-badge',
 			[
-				'editor_script'   => 'burst-green-hosting-badge-block-editor',
 				'render_callback' => [ $this, 'render' ],
 			]
 		);

@@ -5,6 +5,7 @@ use Burst\Admin\Admin;
 use Burst\Admin\Capability\Capability;
 use Burst\Frontend\Frontend;
 use Burst\Frontend\Frontend_Admin;
+use Burst\Frontend\MainWP_Proxy;
 use Burst\Pro\Pro;
 use Burst\Integrations\Integrations;
 use Burst\Traits\Admin_Helper;
@@ -71,7 +72,7 @@ use Burst\Admin\Search_Console\Search_Console;
 		define( 'BURST_DASHBOARD_URL', admin_url( 'admin.php?page=burst' ) );
 		define( 'BURST_PLUGIN', plugin_basename( BURST_FILE ) );
 		define( 'BURST_PLUGIN_NAME', defined( 'BURST_PRO' ) ? 'Burst Pro' : 'Burst Statistics' );
-		define( 'BURST_VERSION', '3.7.5' );
+		define( 'BURST_VERSION', '3.7.6' );
 		define( 'BURST_PUBLIC_KEY', 'bst_7k9mQpX2vL4nWzR8jYhF6tGcU5eBxN3dS1aM0iKoHgJfVq' );
 		// deprecated constant.
         //phpcs:ignore
@@ -96,11 +97,36 @@ use Burst\Admin\Search_Console\Search_Console;
 	}
 
 	/**
+	 * Register the hooks that keep the Application Password Burst mints for
+	 * MainWP inside the Burst API and remove it when it is no longer used.
+	 *
+	 * Runs first in the bootstrap, before anything checks a credential, and
+	 * not behind the integration setting: a password minted earlier is still a
+	 * valid WordPress credential after the integration is switched off. The
+	 * callbacks are named by class, so MainWP_Proxy only loads when a hook fires.
+	 *
+	 * Side effects: registers actions and filters.
+	 */
+	private function register_mainwp_app_password_scope(): void {
+		// The hook name is MainWP_Proxy::PURGE_APP_PASSWORD_HOOK; reading the
+		// constant here would load the class on every request.
+		add_action( 'burst_purge_mainwp_app_password', [ MainWP_Proxy::class, 'purge_idle_app_passwords' ] );
+		add_action( 'wp_authenticate_application_password_errors', [ MainWP_Proxy::class, 'reject_app_password_outside_api' ], 10, 3 );
+		add_action( 'application_password_did_authenticate', [ MainWP_Proxy::class, 'remember_mainwp_app_password_auth' ], 10, 2 );
+		add_filter( 'rest_request_before_callbacks', [ MainWP_Proxy::class, 'restrict_app_password_to_burst_routes' ], 10, 3 );
+		// REST requests end at priority 10 of parse_request; whatever gets past
+		// that is a page render.
+		add_action( 'parse_request', [ MainWP_Proxy::class, 'log_out_on_page_render' ], 11, 0 );
+	}
+
+	/**
 	 * Bootstrap plugin components in a predictable order.
 	 */
 	private function bootstrap(): void {
 
 		$this->constants();
+
+		$this->register_mainwp_app_password_scope();
 
 		// not using the formdata.
 		//phpcs:ignore
@@ -128,6 +154,12 @@ use Burst\Admin\Search_Console\Search_Console;
 		// callback itself requires the Burst capability and its single-use OAuth nonce.
 		if ( is_admin() && $this->get_option_bool( 'enable_search_console' ) ) {
 			( new Search_Console() )->register_oauth_callback();
+		}
+
+		// The Uptime Monitor domain verification challenge must be reachable from AWS
+		// outside the admin session.
+		if ( ! $this->has_admin_access( true ) ) {
+			add_action( 'rest_api_init', [ '\Burst\Admin\Uptime\Uptime', 'register_challenge_route' ] );
 		}
 
 		if ( defined( 'BURST_PRO_FILE' ) ) {

@@ -14,6 +14,7 @@ import QuickWins from '@/components/Sales/QuickWins';
 import FunnelChartSection from '@/components/Sales/FunnelChartSection';
 import UpsellOverlay from '@/components/Upsell/UpsellOverlay';
 import useLicenseData from '@/hooks/useLicenseData';
+import useShareableLinkStore from '@/store/useShareableLinkStore';
 import TrialPopup from '@/components/Upsell/TrialPopup';
 import SalesUpsellBackground from '@/components/Upsell/Sales/SalesUpsellBackground';
 import { EcommerceNotices } from '@/components/Upsell/Sales/EcommerceNotices';
@@ -95,6 +96,9 @@ function SalesComponent() {
 	// invalidates the license query again and loops.
 	const { isLicenseValidFor } = useLicenseData();
 
+	// A share link with fixed dates cannot load the projections.
+	const canViewProjections = useShareableLinkStore( ( state ) => state.userCanFilterDateRange );
+
 	if ( ! isLicenseValidFor( 'sales' ) ) {
 		return (
 			<>
@@ -131,9 +135,11 @@ function SalesComponent() {
 				<SalesChartBlock />
 			</ErrorBoundary>
 
-			<ErrorBoundary>
-				<GrowthBlock />
-			</ErrorBoundary>
+			{ canViewProjections && (
+				<ErrorBoundary>
+					<GrowthBlock />
+				</ErrorBoundary>
+			) }
 
 			<ErrorBoundary>
 				<QuickWins />

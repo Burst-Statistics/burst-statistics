@@ -1,4 +1,5 @@
 @import './buttons.css';
 @import './wysiwyg.css';
+@import './loading-transitions.css';
 @import '../integrations/date-range.css';
 @import '../integrations/react-data-table-utilities.css';

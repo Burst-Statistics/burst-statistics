@@ -27,6 +27,9 @@ class Referrer_Shape implements From_Strategy_Interface {
 		// uid string while Statistics_Query::visitor_count_sql() still counts
 		// unconverted rows by it (the column is gone on finished installs).
 		$columns = 'statistics.ID, statistics.time, statistics.page_url, statistics.page_id, statistics.page_type, statistics.uid_id, statistics.time_on_page, statistics.session_id';
+		if ( $qd->uses_dictionary_page_reads() ) {
+			$columns .= ', statistics.page_url_id';
+		}
 		if ( $qd->legacy_uid_fallback_active() ) {
 			$columns .= ', statistics.uid';
 		}

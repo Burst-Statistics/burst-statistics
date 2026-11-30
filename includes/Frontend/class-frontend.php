@@ -2,6 +2,7 @@
 namespace Burst\Frontend;
 
 use Burst\Admin\Abilities_Api\Abilities_Api;
+use Burst\Admin\Database\Query_Executor;
 use Burst\Frontend\Events\Events;
 use Burst\Frontend\Goals\Goals;
 use Burst\Frontend\Goals\Goals_Tracker;
@@ -10,7 +11,7 @@ use Burst\Frontend\Search\Search;
 use Burst\Frontend\Share\Share_Expired;
 use Burst\Frontend\Share\Viewer_Lockdown;
 use Burst\Frontend\Tracking\Tracking;
-use Burst\Traits\Admin_Helper;
+use Burst\Traits\Database_Helper;
 use Burst\Traits\Helper;
 
 
@@ -19,8 +20,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class Frontend {
+	use Database_Helper;
 	use Helper;
-	use Admin_Helper;
 
 	public Tracking $tracking;
 
@@ -691,6 +692,25 @@ class Frontend {
 	}
 
 	/**
+	 * Path fragments of every file the cookie-mode tracking script can be served
+	 * from, for consent plugins that block scripts by matching their src.
+	 *
+	 * The list does not depend on the current request or on which file is current:
+	 * consent plugins cache it (Complianz for 30 minutes), and enqueue_burst_tracking_script()
+	 * falls back from the combined uploads file to the bundled build at runtime.
+	 *
+	 * @return string[] Fragments that occur in the src of the enqueued tracking script.
+	 */
+	public function get_tracking_script_src_fragments(): array {
+		return [
+			'assets/js/build/burst.min.js',
+			'assets/js/build/burst-essentials.min.js',
+			'burst/js/' . $this->get_frontend_js_filename( false ),
+			'js/' . $this->get_frontend_js_filename( true ),
+		];
+	}
+
+	/**
 	 * When a tracking test or iframe preview is running, we don't want to show the logged in state.
 	 * Forces logged out user state and hides the admin bar for previewing click goals and per-page modal previews.
 	 */
@@ -753,7 +773,7 @@ class Frontend {
 					$add_localize_script = false;
 				}
 			}
-			$deps = $this->tracking->beacon_enabled() ? [] : [ 'wp-api-fetch' ];
+			$deps = [];
 			if ( wp_script_is( 'wp-consent-api', 'registered' ) || function_exists( 'wp_has_consent' ) ) {
 				$deps[] = 'wp-consent-api';
 			}
@@ -852,18 +872,20 @@ class Frontend {
 	public function register_pageviews_block(): void {
 		wp_register_script(
 			'burst-pageviews-block-editor',
-			// Adjust the path to your JavaScript file.
-			plugins_url( 'blocks/pageviews.js', __FILE__ ),
+			plugins_url( 'blocks/pageviews/index.js', __FILE__ ),
 			[ 'wp-blocks', 'wp-element', 'wp-block-editor' ],
-			filemtime( plugin_dir_path( __FILE__ ) . 'blocks/pageviews.js' ),
+			filemtime( plugin_dir_path( __FILE__ ) . 'blocks/pageviews/index.js' ),
 			true
 		);
 		wp_set_script_translations( 'burst-pageviews-block-editor', 'burst-statistics', BURST_PATH . '/languages' );
 
+		// The name, the editor metadata and the editor script handle come from
+		// blocks/pageviews/block.json. Wordpress.org lists a plugin's blocks
+		// from its block.json files only, so a block registered by name here
+		// would be missing from the plugin page.
 		register_block_type(
-			'burst/pageviews-block',
+			__DIR__ . '/blocks/pageviews',
 			[
-				'editor_script'   => 'burst-pageviews-block-editor',
 				'render_callback' => [ $this, 'render_burst_pageviews' ],
 			]
 		);
@@ -992,28 +1014,53 @@ class Frontend {
 
 
 	/**
-	 * Get the pageviews all time for a post.
+	 * Get the pageviews in a time range for a single post.
+	 *
+	 * Executes a single cached COUNT(*) query by post ID for public frontend
+	 * rendering (e.g. render_burst_pageviews block).
+	 *
+	 * @param int $post_id WordPress post ID.
+	 * @param int $start   Start timestamp.
+	 * @param int $end     End timestamp.
 	 */
 	public function get_post_pageviews( int $post_id, int $start = 0, int $end = 0 ): int {
+		if ( $post_id <= 0 ) {
+			return 0;
+		}
+
 		$cache_key    = 'burst_post_views_' . $post_id . $start . $end;
 		$cached_views = wp_cache_get( $cache_key, 'burst' );
 
 		// Get last midnight (start of today).
 		$end_default   = self::convert_date_to_unix( gmdate( 'Y-m-d', strtotime( 'today' ) ) . ' 00:00:00' );
 		$start_default = $end_default - 30 * DAY_IN_SECONDS;
-		$end           = $end === 0 ? $end_default : $end;
-		$start         = $start === 0 ? $start_default : $start;
+		$end           = 0 === $end ? $end_default : $end;
+		$start         = 0 === $start ? $start_default : $start;
 
-		if ( $cached_views !== false ) {
+		if ( false !== $cached_views ) {
 			return (int) $cached_views;
 		}
 
 		global $wpdb;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-		$views = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) as total_views FROM {$wpdb->prefix}burst_statistics WHERE page_id = %d AND time > %d and time < %d", $post_id, $start, $end ) );
-		wp_cache_set( $cache_key, $views, 'burst', HOUR_IN_SECONDS );
+		$timeout_ms = $this->resolve_query_timeout_ms( 'burst_query_timeout_ms', 'burst_query_timeout_ms_background' );
+		$sql        = $wpdb->prepare(
+			"SELECT COUNT(*) as pageviews FROM {$wpdb->prefix}burst_statistics WHERE page_id = %d AND time >= %d AND time <= %d",
+			$post_id,
+			$start,
+			$end
+		);
+		$sql        = $this->add_query_timeout_hint( $sql, $timeout_ms );
 
-		return $views;
+		$page_views = Query_Executor::create()
+			->fingerprint( 'fe_post_views' )
+			->cache_ttl( HOUR_IN_SECONDS )
+			->timeout_ms( $timeout_ms )
+			->run( $sql, 'get_var' );
+
+		$page_views = ! empty( $page_views ) ? (int) $page_views : 0;
+		wp_cache_set( $cache_key, $page_views, 'burst', HOUR_IN_SECONDS );
+
+		return $page_views;
 	}
 
 

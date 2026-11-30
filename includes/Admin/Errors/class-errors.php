@@ -3,6 +3,7 @@ namespace Burst\Admin\Errors;
 
 use Burst\Admin\Database\Query;
 use Burst\Admin\Database\Query_Executor;
+use Burst\Admin\Statistics\Post_Visibility;
 use Burst\Admin\Statistics\Statistics_Query;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Database_Helper;
@@ -140,6 +141,13 @@ class Errors {
 			$q->where_raw( str_replace( '%', '%%', $filter_exists_sql ) );
 		}
 
+		// A logged-out request for a private post is a 404 with the real path.
+		$visibility     = Post_Visibility::create();
+		$visibility_sql = $visibility->get_sql( '', 's.page_url' );
+		if ( '' !== $visibility_sql ) {
+			$q->where_raw( $visibility_sql );
+		}
+
 		if ( $limit > 0 ) {
 			$q->limit( $limit );
 		}
@@ -154,6 +162,7 @@ class Errors {
 			->single_flight( false )
 			->run( $sql, 'get', ARRAY_A );
 
+		$rows = $visibility->filter_rows( (array) $rows );
 		if ( empty( $rows ) ) {
 			return [];
 		}
@@ -189,7 +198,8 @@ class Errors {
 	 */
 	private function query_not_found_page_referrers( array $args ): array {
 		$page_url = (string) ( $args['page_url'] ?? '' );
-		if ( empty( $page_url ) ) {
+		// A page the 404 list leaves out has no referrers to show either.
+		if ( empty( $page_url ) || ! Post_Visibility::create()->is_visible_url( $page_url ) ) {
 			return $this->shape_response(
 				[
 					'total_hits'       => 0,
@@ -216,10 +226,32 @@ class Errors {
 		}
 
 		$rows             = $this->fetch_referrer_rows( $page_url, $start, $end, $filter_exists_sql, $timeout_ms );
-		$merged_referrers = $this->merge_referrer_rows( $rows );
+		$merged_referrers = $this->remove_hidden_internal_referrers( $this->merge_referrer_rows( $rows ) );
 		$referrers        = $this->resolve_edit_urls( $merged_referrers );
 
 		return $this->shape_response( $summary, $referrers );
+	}
+
+	/**
+	 * Drop the internal referrers the current request may not see: the
+	 * previous page of a hit is shown by its path, so it follows the
+	 * visibility rule of the page lists. Checked on the rows, as the previous
+	 * page can itself be a 404 that only has a url. The summary counts keep
+	 * the hit.
+	 *
+	 * @param array<int, array<string, mixed>> $referrers Merged referrers.
+	 * @return array<int, array<string, mixed>> The referrers that stay.
+	 */
+	private function remove_hidden_internal_referrers( array $referrers ): array {
+		$internal = array_filter( $referrers, static fn( array $referrer ): bool => ! empty( $referrer['is_internal'] ) );
+		$visible  = array_column( Post_Visibility::create()->filter_rows( array_values( $internal ), 'referrer' ), 'referrer' );
+
+		return array_values(
+			array_filter(
+				$referrers,
+				static fn( array $referrer ): bool => empty( $referrer['is_internal'] ) || in_array( $referrer['referrer'], $visible, true )
+			)
+		);
 	}
 
 	/**

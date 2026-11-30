@@ -3,7 +3,7 @@ import TextField from '../Fields/TextField';
 import HiddenField from '../Fields/HiddenField';
 import ErrorBoundary from '@/components/Common/ErrorBoundary';
 import { __, sprintf } from '@wordpress/i18n';
-import { memo } from 'react';
+import { memo, lazy, Suspense } from 'react';
 import TextAreaField from './TextAreaField';
 import IpBlockField from './IpBlockField';
 import SwitchField from './SwitchField';
@@ -28,11 +28,13 @@ import { ReportLogsField } from '@/components/Fields/ReportLogsField';
 import GoogleSearchConsoleField from './GoogleSearchConsoleField';
 import IntegrationRowField from './IntegrationRowField';
 import IntegrationsIntroField from './IntegrationsIntroField';
-import SlackWebhookField from './SlackWebhookField';
-import ImportDataField from './ImportDataField';
-import ExportDataField from './ExportDataField';
+const SlackWebhookField = lazy( () => import( './SlackWebhookField' ) );
+const ImportDataField = lazy( () => import( './ImportDataField' ) );
+const ExportDataField = lazy( () => import( './ExportDataField' ) );
 import AlertChannelsField from './AlertChannels/AlertChannelsField';
 import EmailListField from './EmailListField';
+const AICrawlerSettingsField = lazy( () => import( './AICrawlerSettingsField' ) );
+import UptimeMonitoringField from './UptimeMonitoringField';
 import { isChannelInUse } from './AlertChannels/alertSettings';
 import { validateEmailList } from '@/utils/emailList';
 
@@ -67,7 +69,9 @@ export const fieldComponents = {
 	integrations_intro: IntegrationsIntroField,
 	slack_webhook: SlackWebhookField,
 	alert_channels: AlertChannelsField,
-	email_list: EmailListField
+	email_list: EmailListField,
+	ai_crawler_settings: AICrawlerSettingsField,
+	uptime_monitoring: UptimeMonitoringField
 };
 
 // fallow-ignore-next-line complexity
@@ -84,6 +88,7 @@ const Field = memo( ({ setting, control, ...props }) => {
 
 	// Custom validation for IP blocklist field
 	// IPv4 + IPv6 validation + duplicate detection
+	// fallow-ignore-next-line complexity
 	const getCustomValidation = () => {
 		if ( 'ip_blocklist' === setting.type ) {
 
@@ -177,16 +182,42 @@ const Field = memo( ({ setting, control, ...props }) => {
 		if ( 'email_list' === setting.type ) {
 			const requiredWhen = setting.required_when;
 			return {
-				validate: ( value, formValues ) => validateEmailList( value, {
-					isRequired: !! requiredWhen && isChannelInUse(
-						formValues?.[ requiredWhen.field ],
-						requiredWhen.rows || {},
-						requiredWhen.channel,
-						isLicenseValid,
-						requiredWhen.defaults
-					),
-					requiredMessage: requiredWhen?.message
-				})
+
+				// fallow-ignore-next-line complexity
+				validate: ( value, formValues ) => {
+					const isRequired = !! requiredWhen && (
+						requiredWhen.channel ?
+							isChannelInUse(
+								formValues?.[ requiredWhen.field ],
+								requiredWhen.rows || {},
+								requiredWhen.channel,
+								isLicenseValid,
+								requiredWhen.defaults
+							) :
+							Boolean( formValues?.[ requiredWhen.field ])
+					);
+					return validateEmailList( value, {
+						isRequired,
+						requiredMessage: requiredWhen?.message
+					});
+				}
+			};
+		}
+
+		// Uptime monitoring: require at least one recipient address when turned on.
+		if ( 'uptime_monitoring' === setting.type ) {
+			return {
+
+				// fallow-ignore-next-line complexity
+				validate: ( value, formValues ) => {
+					if ( value ) {
+						const emails = formValues?.uptime_email_recipients;
+						if ( ! Array.isArray( emails ) || 0 === emails.length ) {
+							return __( 'Add at least one address, or turn off uptime monitoring.', 'burst-statistics' );
+						}
+					}
+					return true;
+				}
 			};
 		}
 
@@ -260,21 +291,23 @@ const Field = memo( ({ setting, control, ...props }) => {
 				rules={validationRules}
 				defaultValue={( setting.value !== undefined && '' !== setting.value ) ? setting.value : setting.default}
 				render={({ field, fieldState }) => (
-					<FieldComponent
-						field={field}
-						fieldState={fieldState}
-						control={control}
-						required={setting.required}
-						label={setting.label || setting.id}
-						disabled={conditionallyDisabled}
-						context={setting.context}
-						help={setting.help}
-						options={setting.options}
-						setting={setting}
-						recommended={setting.recommended}
-						pro={setting.pro}
-						{...props}
-					/>
+					<Suspense fallback={null}>
+						<FieldComponent
+							field={field}
+							fieldState={fieldState}
+							control={control}
+							required={setting.required}
+							label={setting.label || setting.id}
+							disabled={conditionallyDisabled}
+							context={setting.context}
+							help={setting.help}
+							options={setting.options}
+							setting={setting}
+							recommended={setting.recommended}
+							pro={setting.pro}
+							{...props}
+						/>
+					</Suspense>
 				)}
 			/>
 		</ErrorBoundary>

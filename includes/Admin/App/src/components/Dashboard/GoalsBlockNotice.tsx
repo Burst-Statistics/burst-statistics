@@ -1,30 +1,27 @@
 import { useNavigate } from '@tanstack/react-router';
 import ButtonInput from '@/components/Inputs/ButtonInput';
+import UpsellOverlay from '@/components/Upsell/UpsellOverlay';
 import { useGoalWizardStore } from '@/store/goals/useGoalWizardStore';
-import { getGoalsBlockNotice } from './getGoalsBlockNotice';
-import type { Goal } from '@/components/Goals/goalHelpers';
+import type { GoalsBlockNoticeContent } from './getGoalsBlockNotice';
 
 interface GoalsBlockNoticeProps {
-	goals: Goal[];
 
-	// Selected goal id, or 'all'.
-	goalId: string | number;
+	// What to show, from getGoalsBlockNotice(). The parent computes it, because it also locks the tiles underneath.
+	notice: GoalsBlockNoticeContent;
+
+	// Without goals, the action opens the wizard for a new goal.
+	hasGoals: boolean;
 }
 
 /**
  * Explains on the dashboard why goals are not counting, with a way to fix it.
+ * Renders as an overlay, so the parent must be positioned (`relative`).
  *
  * @param {GoalsBlockNoticeProps} props Component props.
- * @return {JSX.Element | null} The notice, or null when nothing needs attention.
+ * @return {JSX.Element} The notice.
  */
-const GoalsBlockNotice = ({ goals, goalId }: GoalsBlockNoticeProps ): JSX.Element | null => {
+const GoalsBlockNotice = ({ notice, hasGoals }: GoalsBlockNoticeProps ): JSX.Element => {
 	const navigate = useNavigate();
-	const notice = getGoalsBlockNotice( goals, goalId );
-
-	if ( ! notice ) {
-		return null;
-	}
-
 	const canManage = Boolean( window.burst_settings?.manage_burst_statistics );
 
 	const handleAction = () => {
@@ -36,21 +33,27 @@ const GoalsBlockNotice = ({ goals, goalId }: GoalsBlockNoticeProps ): JSX.Elemen
 			navigate({ to: '/goals/$goalId', params: { goalId: String( notice.goalId ) } });
 			return;
 		}
-		if ( 0 === goals.length ) {
+		if ( ! hasGoals ) {
 			openWizard();
 		}
 		navigate({ to: '/goals' });
 	};
 
+	// Laid over the Today and Total tiles, so the block keeps its height whether or not a notice shows.
+	// UpsellOverlay skips a block heading by default (top-16); here it covers the tiles from their top edge.
 	return (
-		<div className="flex flex-col items-start gap-3 bg-yellow-50 px-2.5 py-4 md:px-6">
+		<UpsellOverlay
+			className="top-0! flex items-center"
+			containerClassName="w-full px-2.5 md:px-6"
+			cardClassName="flex max-w-xs flex-col items-center gap-2 rounded-md border border-gray-300 bg-white px-4 py-3 text-center shadow-sm"
+		>
 			<p className="text-sm text-text-black">{notice.text}</p>
 			{canManage && (
 				<ButtonInput btnVariant="tertiary" size="sm" type="button" onClick={handleAction}>
 					{notice.action}
 				</ButtonInput>
 			)}
-		</div>
+		</UpsellOverlay>
 	);
 };
 

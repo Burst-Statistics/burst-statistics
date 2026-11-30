@@ -33,7 +33,7 @@ class Share_Expired {
 			return;
 		}
 
-		$viewer = get_user_by( 'login', 'burst_statistics_viewer' );
+		$viewer = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
 		if ( ! $viewer ) {
 			return;
 		}

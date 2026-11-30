@@ -25,6 +25,11 @@ class Geo_Ip {
 	protected string $db_url;
 
 	/**
+	 * Id of the dashboard task that reports a failed import.
+	 */
+	private const IMPORT_ERROR_TASK_ID = 'burst_geo_ip_import_error';
+
+	/**
 	 * Hook into WordPress.
 	 */
 	public function init(): void {
@@ -32,6 +37,7 @@ class Geo_Ip {
 		add_action( 'admin_init', [ $this, 'initialize' ] );
 		add_action( 'burst_daily', [ $this, 'cron_check_geo_ip_db' ] );
 		add_filter( 'burst_tasks', [ $this, 'add_burst_geo_ip_import_error' ], 10, 1 );
+		add_action( 'burst_retry_task', [ $this, 'retry_download' ], 10, 1 );
 	}
 
 	/**
@@ -54,6 +60,13 @@ class Geo_Ip {
 	protected function should_force_redownload( string $file_name ): bool {
 		unset( $file_name );
 		return false;
+	}
+
+	/**
+	 * Whether database downloads are switched off for this site.
+	 */
+	private function is_update_disabled(): bool {
+		return defined( 'BURST_DO_NOT_UPDATE_GEO_IP' ) && BURST_DO_NOT_UPDATE_GEO_IP;
 	}
 
 	/**
@@ -180,6 +193,41 @@ class Geo_Ip {
 	}
 
 	/**
+	 * Retry the database download from the "Retry" button on the import error task.
+	 *
+	 * Skips the retry backoff and the attempt throttle so the download runs in
+	 * this request. The failure counters stay as they are until an import
+	 * succeeds: a retry that cannot run or dies halfway must not look like a
+	 * recovery. An import that is still running is left alone. A successful
+	 * retry removes the task right away; a failed one keeps it, with the new error.
+	 *
+	 * @hooked burst_retry_task
+	 * @param string $task_id The task whose retry button was used.
+	 */
+	public function retry_download( string $task_id ): void {
+		if ( self::IMPORT_ERROR_TASK_ID !== $task_id ) {
+			return;
+		}
+
+		if ( ! apply_filters( 'burst_geo_ip_enabled', true ) ) {
+			return;
+		}
+
+		// Another request is downloading right now: leave its state alone.
+		if ( false !== get_transient( 'burst_importing' ) ) {
+			return;
+		}
+
+		if ( ! $this->get_geo_ip_database_file( true, true ) ) {
+			return;
+		}
+
+		update_option( 'burst_import_geo_ip_on_activation', false, false );
+		// The scheduled validation only runs after 30 seconds, so remove the task here.
+		\Burst\burst_loader()->admin->tasks->dismiss_task( $task_id, false );
+	}
+
+	/**
 	 * Initialize the geo ip library.
 	 *
 	 * @since 1.2
@@ -227,13 +275,16 @@ class Geo_Ip {
 	 * Retrieve the MaxMind geo ip database file. Pass $renew=true to force renewal of the file.
 	 *
 	 * @since 2.0.3
+	 * @param bool $renew          Download again, also when a database is present.
+	 * @param bool $ignore_backoff Skip the attempt throttle and the retry backoff, for a retry the user asked for.
+	 * @return bool Whether a usable database is in place.
 	 */
-	private function get_geo_ip_database_file( bool $renew = false ): bool {
+	private function get_geo_ip_database_file( bool $renew = false, bool $ignore_backoff = false ): bool {
 		if ( ! wp_doing_cron() && ! $this->user_can_manage() ) {
 			return false;
 		}
 
-		if ( defined( 'BURST_DO_NOT_UPDATE_GEO_IP' ) && BURST_DO_NOT_UPDATE_GEO_IP ) {
+		if ( $this->is_update_disabled() ) {
 			return false;
 		}
 
@@ -243,13 +294,13 @@ class Geo_Ip {
 		// prevent more than one attempt every 5 minutes.
 		$last_attempt     = (int) get_option( 'burst_geo_ip_last_attempt', 0 );
 		$five_minutes_ago = time() - ( 5 * MINUTE_IN_SECONDS );
-		if ( 0 !== $last_attempt && $last_attempt > $five_minutes_ago ) {
+		if ( ! $ignore_backoff && 0 !== $last_attempt && $last_attempt > $five_minutes_ago ) {
 			return false;
 		}
 
 		$failed_attempts     = (int) get_option( 'burst_geo_ip_failed_attempts', 0 );
 		$last_failed_attempt = (int) get_option( 'burst_geo_ip_last_failed_attempt', 0 );
-		if ( 0 < $failed_attempts && 0 !== $last_failed_attempt && $last_failed_attempt > time() - $this->get_import_retry_delay( $failed_attempts ) ) {
+		if ( ! $ignore_backoff && 0 < $failed_attempts && 0 !== $last_failed_attempt && $last_failed_attempt > time() - $this->get_import_retry_delay( $failed_attempts ) ) {
 			return false;
 		}
 
@@ -468,7 +519,7 @@ class Geo_Ip {
 	 * Add geo ip database error to tasks list
 	 *
 	 * @param array $notices Existing notices.
-	 * @return array<int, array{ id: string, condition: array<string, string>, msg: string, icon: string, url: string, dismissible: bool, plusone: bool }>
+	 * @return array<int, array{ id: string, condition: array<string, string>, msg: string, icon: string, url: string, dismissible: bool, plusone: bool, fix?: string }>
 	 */
 	public function add_burst_geo_ip_import_error( array $notices ): array {
 		// if the plugin was activated only just now, don't show the notice yet. Maybe it's still downloading.
@@ -484,8 +535,8 @@ class Geo_Ip {
 			? __( 'The GEO IP database could not be updated. The previously downloaded database is still being used.', 'burst-statistics' )
 			: __( "The GEO IP database hasn't been downloaded yet. It is necessary for tracking country information.", 'burst-statistics' );
 
-		$notices[] = [
-			'id'          => 'burst_geo_ip_import_error',
+		$notice = [
+			'id'          => self::IMPORT_ERROR_TASK_ID,
 			'mainwp'      => true,
 			'condition'   => [
 				'type'     => 'serverside',
@@ -495,10 +546,17 @@ class Geo_Ip {
 							// translators: %s is the actual error message returned from the failed GEO IP import.
 							' ' . $this->sprintf( __( 'The following error was reported: %s', 'burst-statistics' ), get_option( 'burst_geo_ip_import_error' ) ),
 			'icon'        => 'warning',
-			'url'         => 'instructions/geo-ip-error/',
+			'url'         => 'geo-ip-error/',
 			'dismissible' => true,
 			'plusone'     => true,
 		];
+
+		// Shows a "Retry" button that fires burst_retry_task, see retry_download().
+		// Not offered when downloads are switched off: a retry could not run.
+		if ( ! $this->is_update_disabled() ) {
+			$notice['fix'] = 'burst_retry_geo_ip';
+		}
+		$notices[] = $notice;
 
 		return $notices;
 	}
@@ -566,7 +624,7 @@ class Geo_Ip {
 			return;
 		}
 
-		if ( defined( 'BURST_DO_NOT_UPDATE_GEO_IP' ) && BURST_DO_NOT_UPDATE_GEO_IP ) {
+		if ( $this->is_update_disabled() ) {
 			return;
 		}
 

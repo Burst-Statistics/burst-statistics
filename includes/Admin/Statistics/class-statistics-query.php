@@ -205,6 +205,29 @@ class Statistics_Query {
 	private bool $hydrate_page_urls = false;
 
 	/**
+	 * Whether this build groups and filters pages through the dictionary.
+	 */
+	private bool $dictionary_page_reads = false;
+
+	/**
+	 * Whether fetch() drops rows whose url belongs to a non-public post.
+	 * Set during build by Page_Url_Metric, reset per build.
+	 */
+	private bool $filter_page_urls_on_visibility = false;
+
+	/**
+	 * Whether this build already carries the visibility condition on the
+	 * page id. Reset per build.
+	 */
+	private bool $has_page_id_visibility_condition = false;
+
+	/**
+	 * Whether this build already carries the visibility condition on the
+	 * page url. Reset per build.
+	 */
+	private bool $has_page_url_visibility_condition = false;
+
+	/**
 	 * Cached site UTC offsets for the date range, see get_tz_offsets().
 	 *
 	 * @var array<int, array{0: int, 1: int}>|null
@@ -274,21 +297,11 @@ class Statistics_Query {
 			return;
 		}
 
-		$loader = burst_loader();
-		if ( ! isset( $loader->admin, $loader->admin->share, $loader->admin->share->routing ) ) {
-			return;
-		}
-
-		$routing = $loader->admin->share->routing;
-		if ( ! is_object( $routing ) || ! method_exists( $routing, 'apply_share_link_restrictions' ) ) {
-			return;
-		}
-
-		$args = $routing->apply_share_link_restrictions(
+		$args = self::restrict_args_to_share_link(
 			[
 				'date_start' => $this->date_start,
 				'date_end'   => $this->date_end,
-				'filters'    => $this->filters,
+				'filters'    => $this->get_filters_with_exclusion_prefix(),
 			]
 		);
 
@@ -299,10 +312,48 @@ class Statistics_Query {
 			$this->date_end = absint( $args['date_end'] );
 		}
 		if ( isset( $args['filters'] ) && is_array( $args['filters'] ) ) {
-			$this->filters         = $this->sanitizer->normalize_filter_values( $args['filters'] );
-			$this->filters         = $this->sanitizer->sanitize_filters( $this->filters );
-			$this->exclude_bounces = $this->exclude_bounces();
+			$this->apply_filter_values( $args['filters'] );
 		}
+	}
+
+	/**
+	 * Get the filters in the form a request sends them: an excluded value carries
+	 * its '!' prefix again.
+	 *
+	 * The share restrictions hand back either these filters or the stored filters
+	 * of the link, and the stored ones carry the prefix. Sending the normalized
+	 * values would turn every exclusion of the viewer into an inclusion when the
+	 * result is normalized again.
+	 *
+	 * @return array<string, mixed> The filters, excluded values prefixed with '!'.
+	 */
+	private function get_filters_with_exclusion_prefix(): array {
+		$filters = [];
+		foreach ( $this->filters as $key => $value ) {
+			$is_excluded     = 'exclude' === ( $this->filter_exclusions[ $key ] ?? 'include' );
+			$filters[ $key ] = $is_excluded && ( is_string( $value ) || is_int( $value ) || is_float( $value ) ) ? '!' . $value : $value;
+		}
+
+		return $filters;
+	}
+
+	/**
+	 * Replace the filters of the query by a set of filters in request form.
+	 *
+	 * Side effects: resets the exclusion mode of every filter, so a filter that is
+	 * no longer part of the query cannot leave its exclusion behind, and clears the
+	 * cached joins, because the goals JOIN bakes the exclusion into its ON clause.
+	 *
+	 * @param array<string, mixed> $filters Filters as a request sends them, '!' prefix for an exclusion.
+	 */
+	private function apply_filter_values( array $filters ): void {
+		$this->filter_exclusions = [];
+		$this->filters           = $this->sanitizer->normalize_filter_values( $filters );
+		$this->filters           = $this->sanitizer->sanitize_filters( $this->filters );
+		// The sanitizer can drop a filter after its mode was recorded.
+		$this->filter_exclusions = array_intersect_key( $this->filter_exclusions, $this->filters );
+		$this->exclude_bounces   = $this->exclude_bounces();
+		$this->avail_joins_cache = null;
 	}
 
 
@@ -1082,10 +1133,7 @@ class Statistics_Query {
 			}
 		}
 
-		$this->filters           = $this->sanitizer->normalize_filter_values( $filters );
-		$this->filters           = $this->sanitizer->sanitize_filters( $this->filters );
-		$this->exclude_bounces   = $this->exclude_bounces();
-		$this->avail_joins_cache = null;
+		$this->apply_filter_values( $filters );
 		return $this;
 	}
 
@@ -1517,11 +1565,15 @@ class Statistics_Query {
 	 * Build the Query object. Called from to_query() inside a snapshot/restore guard.
 	 */
 	private function build_query_internal(): Query {
-		$this->accumulated_selects = [];
-		$this->from_subquery_obj   = null;
-		$this->from_alias          = 'statistics';
-		$this->group_by_aliases    = [];
-		$this->hydrate_page_urls   = false;
+		$this->accumulated_selects               = [];
+		$this->from_subquery_obj                 = null;
+		$this->from_alias                        = 'statistics';
+		$this->group_by_aliases                  = [];
+		$this->hydrate_page_urls                 = false;
+		$this->dictionary_page_reads             = false;
+		$this->filter_page_urls_on_visibility    = false;
+		$this->has_page_id_visibility_condition  = false;
+		$this->has_page_url_visibility_condition = false;
 		// NOTE: additional_wheres is intentionally NOT reset here. It holds caller-supplied
 		// conditions from ->where()/->where_group()/->where_raw()/->where_not_null(), which
 		// must survive into the build. to_query() snapshots and restores it (like joins) so
@@ -1531,6 +1583,25 @@ class Statistics_Query {
 		// join()), then metric handlers (read selected metrics and call with() to add
 		// named joins). Custom-select callers still go through the metric loop so handlers
 		// can add their joins even when the SELECT is overridden.
+		$needs_page_identity = in_array( 'page_url', $this->get_group_by(), true ) || isset( $this->filters['page_url'] );
+		$needs_page_identity = $needs_page_identity || (bool) array_intersect( $this->get_select(), [ 'page_weight', 'co2', 'measured_pageviews', 'page_weight_samples' ] );
+		// A caller grouping on the stored column reads it under the legacy rule.
+		$blocks_page_identity = in_array( 'statistics.page_id', $this->get_group_by(), true );
+		foreach ( $this->additional_wheres as $entry ) {
+			if ( 'group' === ( $entry['type'] ?? '' ) ) {
+				// Query::where_group() accepts plain columns only, so a grouped
+				// page condition keeps the whole request on one (legacy) rule.
+				$blocks_page_identity = $blocks_page_identity || $this->group_has_page_id( $entry['conditions'] );
+			} elseif ( 'statistics.page_id' === ( $entry['column'] ?? '' ) ) {
+				$needs_page_identity  = true;
+				$blocks_page_identity = $blocks_page_identity
+					|| 'where' !== $entry['type']
+					|| ! in_array( strtoupper( (string) $entry['operator'] ), [ '=', '!=', 'IN', 'NOT IN' ], true );
+			}
+		}
+		if ( $needs_page_identity && ! $blocks_page_identity && ! $this->status_filter_allows_404() && ! $this->session_grain_from_requested ) {
+			$this->dictionary_page_reads = ( new Page_Url_Read_Selection() )->is_enabled();
+		}
 		$strategy = From_Strategy_Registry::resolve( $this->get_id() );
 		$strategy?->apply( $this );
 
@@ -1618,6 +1689,10 @@ class Statistics_Query {
 			}
 		}
 
+		if ( $this->dictionary_page_reads ) {
+			$this->key_page_weight_joins_on_identity();
+		}
+
 		$q = Query::create();
 
 		if ( $this->from_subquery_obj !== null ) {
@@ -1675,7 +1750,13 @@ class Statistics_Query {
 			} elseif ( $type === 'not_null' ) {
 				$q->where_not_null( $entry['column'] );
 			} elseif ( $type === 'where' ) {
-				$q->where( $entry['column'], $entry['value'], $entry['operator'], $entry['dtype'] );
+				if ( $this->dictionary_page_reads && 'statistics.page_id' === $entry['column'] ) {
+					// Only these four operators select dictionary reads, see build_query_internal().
+					$match = ( new Page_Url_Read_Selection() )->identity_in_sql( 'statistics', (array) $entry['value'] );
+					$q->where_raw( in_array( strtoupper( $entry['operator'] ), [ '!=', 'NOT IN' ], true ) ? "NOT {$match}" : $match );
+				} else {
+					$q->where( $entry['column'], $entry['value'], $entry['operator'], $entry['dtype'] );
+				}
 			} else {
 				$q->where_raw( $entry['expr'], $entry['params'] );
 			}
@@ -1690,7 +1771,11 @@ class Statistics_Query {
 				},
 				$group_cols
 			);
-			$q->group_by( implode( ', ', $fixed ) );
+			if ( $this->dictionary_page_reads && $this->hydrate_page_urls ) {
+				$q->group_by_raw( implode( ', ', $fixed ) );
+			} else {
+				$q->group_by( implode( ', ', $fixed ) );
+			}
 		}
 
 		$order_parts = $this->get_order_by_value();
@@ -1884,6 +1969,12 @@ class Statistics_Query {
 			$sc_is_exclude = ( $this->get_filter_exclusions()['source_category'] ?? 'include' ) === 'exclude';
 			$this->add_filter_condition( $query, 'source_category', '', $sc_value, $sc_is_exclude );
 			unset( $filters['source_category'] );
+		}
+
+		// A total filtered on a page must not describe a page the lists leave
+		// out: a wildcard filter would otherwise spell out a hidden path.
+		if ( isset( $filters['page_url'] ) && '' !== (string) $filters['page_url'] ) {
+			$this->add_page_filter_visibility_condition( $query );
 		}
 
 		foreach ( $filters as $filter => $value ) {
@@ -2179,7 +2270,11 @@ class Statistics_Query {
 			// url string would miss the hits stored under the post's other
 			// urls (an old slug), so a page filter could show 0 for a row the
 			// Pages table counts. Filter on the same page_ids instead.
-			if ( $is_exclude ) {
+			if ( $this->dictionary_page_reads ) {
+				// The first id is the url's current identity, see page_grain_ids_for_url().
+				$match = ( new Page_Url_Read_Selection() )->identity_in_sql( 'statistics', [ $this->page_filter_page_ids( $value )[0] ] );
+				$query->where_raw( $is_exclude ? "NOT {$match}" : $match );
+			} elseif ( $is_exclude ) {
 				$query->where_not_in( 'statistics.page_id', $this->page_filter_page_ids( $value ), '%d' );
 			} else {
 				$query->where_in( 'statistics.page_id', $this->page_filter_page_ids( $value ), '%d' );
@@ -2323,6 +2418,9 @@ class Statistics_Query {
 		if ( $this->hydrate_page_urls ) {
 			$result = $this->hydrate_page_url_rows( $result );
 		}
+		if ( $this->filter_page_urls_on_visibility ) {
+			$result = Post_Visibility::create()->filter_rows( $result );
+		}
 		return $result;
 	}
 
@@ -2334,6 +2432,156 @@ class Statistics_Query {
 	 */
 	public function request_page_url_hydration(): void {
 		$this->hydrate_page_urls = true;
+	}
+
+	/**
+	 * Page identity to group on: the stored page_id, or under dictionary
+	 * reads the post the hit's URL maps to now (joins the dictionary). Call
+	 * it before the joins are emitted, as metric handlers and joins do.
+	 *
+	 * @return string Trusted SQL expression for the page's identity.
+	 */
+	public function page_identity_sql(): string {
+		if ( ! $this->dictionary_page_reads ) {
+			return 'statistics.page_id';
+		}
+		$this->join( 'page_url_dictionary', 'burst_page_urls', 'page_url_dictionary.ID = statistics.page_url_id', 'LEFT' );
+		return ( new Page_Url_Read_Selection() )->identity_sql( 'statistics', 'page_url_dictionary' );
+	}
+
+	/**
+	 * Key the page weight joins on the page identity the rows are grouped
+	 * on. Runs on the joins of this build, so it also reaches the joins a
+	 * caller added before the read was chosen (Page_Weight). The dictionary
+	 * join moves first, since their ON clauses now reference it; to_query()
+	 * restores the caller's joins afterwards.
+	 */
+	private function key_page_weight_joins_on_identity(): void {
+		$aliases = array_intersect( [ 'page_weights', 'sample_counts' ], array_keys( $this->joins ) );
+		if ( empty( $aliases ) ) {
+			return;
+		}
+		$identity    = $this->page_identity_sql();
+		$this->joins = [ 'page_url_dictionary' => $this->joins['page_url_dictionary'] ] + $this->joins;
+		foreach ( $aliases as $alias ) {
+			$this->joins[ $alias ]['on'] = str_replace( 'statistics.page_id', $identity, $this->joins[ $alias ]['on'] );
+		}
+	}
+
+	/**
+	 * Whether a where_group() condition tree filters on statistics.page_id.
+	 *
+	 * @param array<int|string, mixed> $conditions Group as passed to where_group().
+	 * @return bool Whether any leaf names the column.
+	 */
+	private function group_has_page_id( array $conditions ): bool {
+		foreach ( $conditions as $child ) {
+			if ( ! is_array( $child ) ) {
+				continue;
+			}
+			if ( isset( $child['relation'] ) ? $this->group_has_page_id( $child ) : 'statistics.page_id' === ( $child['column'] ?? '' ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Tell FROM strategies whether their projection needs the dictionary reference.
+	 *
+	 * @return bool Whether this build selected dictionary reads.
+	 */
+	public function uses_dictionary_page_reads(): bool {
+		return $this->dictionary_page_reads;
+	}
+
+	/**
+	 * Leave the posts the current request may not see out of this query (see
+	 * Post_Visibility). Called by Page_Url_Metric, which shows page urls, and
+	 * for a page filter, so a filtered total says nothing about a page the
+	 * lists leave out. Totals without a page filter stay as they are:
+	 * session-grain queries cannot carry the condition, and hit-grain and
+	 * session-grain blocks have to agree.
+	 *
+	 * A query on the url string can return 404 hits, which carry no post id,
+	 * so it also matches on the url; the page-grain query never selects those
+	 * and stays a scan on page_id.
+	 *
+	 * Runs during the build: to_query() restores additional_wheres afterwards,
+	 * so the condition does not pile up over builds. Added directly instead
+	 * of through where_raw(): it has to hold in strict mode too.
+	 *
+	 * @param bool $is_url_grain Whether the query reads the url string instead of only the page id.
+	 */
+	public function exclude_non_public_pages( bool $is_url_grain ): void {
+		$visibility = Post_Visibility::create();
+		if ( ! $visibility->is_restricted() ) {
+			return;
+		}
+
+		$conditions = [];
+		if ( ! $this->has_page_id_visibility_condition ) {
+			// A page-grain row shows the post its identity resolves to, which
+			// under dictionary reads can differ from the stored page_id.
+			$page_column                            = $is_url_grain ? 'statistics.page_id' : $this->page_identity_sql();
+			$conditions[]                           = $visibility->get_sql( $page_column );
+			$this->has_page_id_visibility_condition = true;
+		}
+		if ( $is_url_grain && ! $this->has_page_url_visibility_condition ) {
+			$conditions[]                            = $visibility->get_sql( '', 'statistics.page_url' );
+			$this->has_page_url_visibility_condition = true;
+		}
+
+		foreach ( $conditions as $condition ) {
+			if ( '' === $condition ) {
+				continue;
+			}
+			$this->additional_wheres[] = [
+				'expr'   => $condition,
+				'params' => [],
+			];
+		}
+	}
+
+	/**
+	 * Leave the posts the current request may not see out of a query that
+	 * filters on a page. The filter reads the url string or resolves it to
+	 * page ids, so both conditions apply; whatever Page_Url_Metric already
+	 * added for this build is not added twice. The 404 table of a restricted
+	 * request is empty while a page filter is active, as a consequence.
+	 *
+	 * @param Query $query The query being assembled.
+	 */
+	private function add_page_filter_visibility_condition( Query $query ): void {
+		$visibility = Post_Visibility::create();
+		if ( ! $visibility->is_restricted() ) {
+			return;
+		}
+
+		$condition = $visibility->get_sql(
+			$this->has_page_id_visibility_condition ? '' : 'statistics.page_id',
+			$this->has_page_url_visibility_condition ? '' : 'statistics.page_url'
+		);
+		if ( '' !== $condition ) {
+			$query->where_raw( $condition );
+		}
+
+		// A 404 hit has no post id, and a path that was only requested logged
+		// out is not in the page dictionary, so nothing in SQL ties it to its
+		// post. A page filter of a restricted request therefore counts no 404
+		// hits at all; without that a wildcard filter walks such a path.
+		if ( $this->status_filter_allows_404() ) {
+			$query->where( 'statistics.page_type', '404', '!=' );
+		}
+	}
+
+	/**
+	 * Mark the built query as one whose rows can be 404 hits shown by url, so
+	 * fetch() drops the rows that belong to a non-public post afterwards (see
+	 * Post_Visibility::filter_rows()). Set during build, reset per build.
+	 */
+	public function request_page_url_visibility_filter(): void {
+		$this->filter_page_urls_on_visibility = true;
 	}
 
 	/**
@@ -2452,6 +2700,9 @@ class Statistics_Query {
 		$result     = $this->build_executor( $timeout_ms )->run( $sql, 'get_row', $output_type ) ?: null;
 		if ( null !== $result && $this->hydrate_page_urls ) {
 			$result = $this->hydrate_page_url_rows( [ $result ] )[0];
+		}
+		if ( null !== $result && $this->filter_page_urls_on_visibility ) {
+			$result = Post_Visibility::create()->filter_rows( [ $result ] )[0] ?? null;
 		}
 		return $result;
 	}

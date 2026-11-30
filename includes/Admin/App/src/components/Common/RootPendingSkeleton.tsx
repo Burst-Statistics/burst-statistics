@@ -14,6 +14,9 @@ export const RootPendingSkeleton = () => (
 		<div className="bg-white shadow-sm dark:bg-dashboard-dark-surface">
 			<div className="mx-auto flex max-w-(--breakpoint-2xl) items-center gap-5 px-3 @lg:px-10 @max-lg:px-4 min-h-16">
 				<div className="h-6 w-32 bg-gray-200 rounded-md animate-pulse"></div>
+
+				{/* Same box as a menu link in Header, which sets the header height from lg up. */}
+				<div className="@max-lg:hidden py-5 border-y-4 border-transparent text-md" aria-hidden="true">&nbsp;</div>
 			</div>
 		</div>
 		<div className="mx-auto flex max-w-(--breakpoint-2xl)">

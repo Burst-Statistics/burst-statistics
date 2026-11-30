@@ -124,6 +124,10 @@ class Search {
 			return $posts;
 		}
 
+		if ( ! $this->get_option_bool( 'track_search', true ) ) {
+			return $posts;
+		}
+
 		if ( burst_loader()->frontend->exclude_from_tracking() ) {
 			return $posts;
 		}

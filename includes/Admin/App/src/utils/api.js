@@ -517,25 +517,46 @@ export const doAction = ( action, data = {}) =>
 	});
 
 /**
+ * Reject an explicit action failure while preserving the server's error message.
+ *
+ * @param {Object} response Action response.
+ * @throws {Error} When the action reports a failure.
+ * @return {void}
+ */
+const assertSuccessfulAction = ( response ) => {
+	if ( false === response.success ) {
+		throw new Error( response.message || __( 'Server error', 'burst-statistics' ) );
+	}
+};
+
+/**
  * Perform a read-only GET action via the get_action endpoint.
  * Use this for actions that only require burst_viewer capability.
  *
  * @param {string} action     - The action name
  * @param {Object} actionData - Optional data to pass as query params
+ * @param {boolean} rejectOnError - Reject failed action responses for query error handling.
  * @return {Promise}
  */
-export const getAction = ( action, actionData = {}) => {
+export const getAction = ( action, actionData = {}, rejectOnError = false ) => {
 	const params = new URLSearchParams({
 		nonce: burst_settings.burst_nonce,
 		...actionData
 	}).toString();
 
+	// A caller that rejects on errors shows them itself, so skip the global error toast.
 	return makeRequest(
 		`burst/v1/get_action/${action}${glue()}${params}`,
-		'GET'
+		'GET',
+		{},
+		! rejectOnError
 	).then( ( response ) => {
 		if ( ! response ) {
 			return [];
+		}
+
+		if ( rejectOnError ) {
+			assertSuccessfulAction( response );
 		}
 
 		return Object.prototype.hasOwnProperty.call( response, 'data' ) ? response.data : [];

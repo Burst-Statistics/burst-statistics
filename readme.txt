@@ -6,7 +6,7 @@ Requires at least: 6.6
 License: GPL2
 Requires PHP: 8.0
 Tested up to: 7.1
-Stable tag: 3.7.5
+Stable tag: 3.7.6
 
 Simple, lightweight WordPress analytics with privacy-friendly visitor tracking. Cookieless and GDPR-ready. Setup in seconds, no cookie banner needed.
  
@@ -295,6 +295,40 @@ Yes. Both the free and premium plugins can be managed with Composer. Read the [C
 We value your feedback. You can [submit a support request on the WordPress forums](https://wordpress.org/support/plugin/burst-statistics/), and we will respond promptly.
 
 == Change log ==
+= 3.7.6 =
+* December 1st 2026
+* New: uptime monitoring checks your site from outside WordPress and emails you when it stops responding. The Today block shows the current status and the uptime of the last 30 days. Turn it on under Settings > Notifications.
+* Security: on a multisite network, Deactivate and delete all data on a site only removes the settings of that site. Removing the data of the whole network now requires permission to manage network plugins, props Sebastian "mySebbe" Albrecht.
+* Security: MainWP dashboard requests with the legacy (v1) signature are now declined. Update Burst MainWP to 1.2.0 or later to keep the connection working, props Yannael.
+* Security: goals on a private, draft or scheduled post are no longer sent to visitors with the tracking script, so the address of that post stays hidden.
+* Security: in the CSV export of a table, a value from a visited URL that a spreadsheet would run as a formula is now stored as text, props Yannael.
+* Hardening: a shared dashboard or report link no longer shows the address of a page that is not public, such as a private post or a draft, in its page lists, props Yannael.
+* Hardening: a share link that was revoked can no longer come back when a scheduled report is built at the same moment, props Yannael.
+* Hardening: the Site Health info no longer shows the random folder name Burst uses for the GeoIP database, props Yannael.
+* Hardening: a share link created without a period now shows the last 30 days, instead of any period the viewer asks for, props Yannael.
+* Improvement: page reports and page filters load faster on large sites. After the update, Burst links the stored pageviews to its page table in the background.
+* Improvement: the dashboard no longer jumps while it loads, and fades from the loading state to the statistics.
+* Improvement: the goals notice sits on top of the Today and Total tiles instead of pushing the Goals block down.
+* Improvement: WordPress search tracking can be turned off under Settings > Advanced.
+* Improvement: more dashboard texts can be translated, and translations now also apply to labels such as device names and chart legends that stayed in English.
+* Improvement: if you share anonymous usage data, it now says which features are set up and working, with states and counts only. The IP exclusion setting was always reported as off, which is fixed.
+* Improvement: compatible with PHP 8.6.
+* Improvement: the Search Console setting names the property Burst connected to, or says why no property matched this site.
+* Improvement: the GeoIP download error task has a Retry button.
+* Improvement: on the Integrations tab, an add-on such as EDD Recurring is listed under the plugin it extends.
+* Improvement: the statistics panel in the block editor shows the Burst logo.
+* Improvement: the tracking script no longer needs the WordPress api-fetch script when it sends hits through the REST API.
+* Fix: the "Burst detected multiple domains" notice showed on sites that use one domain, for example after a visit through a proxy, an IP address or a staging copy. It now only shows when two domains are in use over the same period.
+* Fix: when the tracking endpoint could not find WordPress, Burst still chose it and every hit was lost. It now falls back to the REST API, and sites test the connection again after the update.
+* Fix: in the Pages list and in the admin bar, the page that shows your latest posts and post type archives now show their pageviews, and sorting by pageviews matches the numbers shown.
+* Fix: a share link viewer who excluded a page, device, referrer or goal got only that value instead of everything else.
+* Fix: with Complianz, the tracking script that Burst serves from the uploads folder was not blocked before statistics consent, and current Complianz versions were not detected.
+* Fix: after WP Consent API was deactivated, tracking kept waiting for consent and stopped counting visitors until the tracking script was rebuilt.
+* Fix: on a WPML site, the weekly page sweep could give the address of one translation to another, so two translations showed as one page and the other had no page name. Burst now repairs these pages in the background after the update.
+* Fix: on a site without HTTPS, the share popover closed after Generate shareable link, so the new link was not shown.
+* Fix: icons that should show in a colour, for example in the filter chips and the report wizard, showed in black or white.
+* Fix: screen readers read the whole content of a dialog as its description.
+
 = 3.7.5 =
 * November 11th 2026
 * New: the Goals page is now a goals dashboard. Pick a goal to see its conversions, converting visitors and conversion rate compared with the previous period, its trend and where its conversions come from. The trend chart greys out the time a goal was not active, and a filter icon opens Insights filtered by the goal.

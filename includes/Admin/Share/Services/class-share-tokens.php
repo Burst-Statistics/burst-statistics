@@ -69,7 +69,6 @@ class Share_Tokens {
 	 * @return array Array of share link data.
 	 */
 	public function get_share_links( string $type = 'all', string $token = '', int $report_id = 0 ): array {
-		$tokens       = get_option( 'burst_share_tokens', [] );
 		$current_time = time();
 		// if this is requested for a report, ensure the report has a token that is valid
 		// for the full expiration window starting now: the emailed link should not
@@ -77,48 +76,11 @@ class Share_Tokens {
 		// earlier send or when the report was created. An expired token is refreshed
 		// instead of skipped, so recurring reports keep a stable share URL.
 		if ( $type === 'report' && $report_id > 0 ) {
-			$has_report_token = false;
-			$refreshed        = false;
-			foreach ( $tokens as $key => $token_data ) {
-				if ( (int) ( $token_data['report_id'] ?? 0 ) !== $report_id ) {
-					continue;
-				}
-				$has_report_token = true;
-				// Re-anchor the expiration to now, keeping the original duration (0 = never expires).
-				$expires = (int) ( $token_data['expires'] ?? 0 );
-				if ( $expires !== 0 ) {
-					$created                   = (int) ( $token_data['created'] ?? 0 );
-					$duration                  = ( $created > 0 && $expires > $created ) ? $expires - $created : self::EXPIRATION_MAP['7d'];
-					$tokens[ $key ]['created'] = $current_time;
-					$tokens[ $key ]['expires'] = $current_time + $duration;
-					$refreshed                 = true;
-				}
-			}
-			if ( ! $has_report_token ) {
-				// no token yet for this report, generate it now.
-				$burst_scheme = wp_parse_url( BURST_URL, PHP_URL_SCHEME );
-				$view_url     = set_url_scheme( site_url( '/burst-dashboard/story/' ), $burst_scheme );
-				$this->generate_token( '7d', $view_url, [], [], [], $report_id );
-				$tokens = get_option( 'burst_share_tokens', [] );
-			} elseif ( $refreshed ) {
-				update_option( 'burst_share_tokens', $tokens, false );
-			}
+			$this->ensure_fresh_report_token( $report_id, $current_time );
 		}
 
 		$share_links = [];
-		// Clean up expired tokens while we're at it. $tokens always holds the full
-		// stored list at this point, so persisting the cleaned list below never
-		// drops tokens that belong to other reports or share links.
-		$valid_tokens = [];
-
-		foreach ( $tokens as $token_data ) {
-			// Skip expired tokens (0 means never expires).
-			if ( $token_data['expires'] !== 0 && $token_data['expires'] < $current_time ) {
-				continue;
-			}
-
-			$valid_tokens[] = $token_data;
-
+		foreach ( Share_Token_Store::get_valid( $current_time ) as $token_data ) {
 			// Build share URL using the token and stored view_url.
 			$share_url     = $token_data['view_url'] ?? '';
 			$share_url     = self::build_share_url( $token_data['token'], $share_url );
@@ -134,11 +96,6 @@ class Share_Tokens {
 				'shared_tabs'   => $tabs,
 				'initial_state' => $token_data['initial_state'] ?? self::DEFAULT_INITIAL_STATE,
 			];
-		}
-
-		// Update option with only valid tokens.
-		if ( count( $valid_tokens ) !== count( $tokens ) ) {
-			update_option( 'burst_share_tokens', $valid_tokens, false );
 		}
 
 		// Sort by expiry: soonest first, never-expiring (0) last.
@@ -204,24 +161,72 @@ class Share_Tokens {
 	}
 
 	/**
-	 * Revoke a share token.
+	 * Make sure a report has a token that is valid for its full duration from
+	 * now: re-anchor the expiration of its tokens to now, keeping the original
+	 * duration, or add a token when the report has none. Both are decided on
+	 * the list as stored under the lock, so a token that another request pruned
+	 * or revoked after this request read the list is replaced, not lost.
 	 *
-	 * @param string $token The token to revoke.
+	 * Side effect: writes the stored token list; logs when that fails, because
+	 * the report then goes out without a working story link.
+	 *
+	 * @param int $report_id    The report id.
+	 * @param int $current_time Current Unix time.
 	 */
-	private function revoke_token( string $token ): void {
-		if ( ! $this->user_can_manage() || empty( $token ) ) {
-			return;
+	private function ensure_fresh_report_token( int $report_id, int $current_time ): void {
+		// Only a user who may create share links (or cron) adds a new token.
+		$new_token_data = [];
+		if ( $this->user_can_manage() ) {
+			$this->maybe_schedule_rewrite_flush();
+			$burst_scheme   = wp_parse_url( BURST_URL, PHP_URL_SCHEME );
+			$view_url       = set_url_scheme( site_url( '/burst-dashboard/story/' ), $burst_scheme );
+			$new_token_data = $this->build_token_data( '7d', $view_url, [], [], [], $report_id );
 		}
 
-		$tokens = get_option( 'burst_share_tokens', [] );
-		$tokens = array_filter(
-			$tokens,
-			function ( $token_data ) use ( $token ) {
-				return $token_data['token'] !== $token;
+		$is_stored = Share_Token_Store::update(
+			static function ( array $tokens ) use ( $report_id, $current_time, $new_token_data ): array {
+				$has_report_token = false;
+				foreach ( $tokens as $key => $token_data ) {
+					// A malformed entry is not a token (readers drop it), so it does not count.
+					if ( ! is_array( $token_data ) || ! is_int( $token_data['expires'] ?? null ) || ! Share_Token_Store::belongs_to_report( $token_data, $report_id ) ) {
+						continue;
+					}
+					$has_report_token = true;
+					// 0 never expires, so there is nothing to re-anchor.
+					$expires = $token_data['expires'];
+					if ( 0 === $expires ) {
+						continue;
+					}
+					$created                   = (int) ( $token_data['created'] ?? 0 );
+					$duration                  = ( $created > 0 && $expires > $created ) ? $expires - $created : self::EXPIRATION_MAP['7d'];
+					$tokens[ $key ]['created'] = $current_time;
+					$tokens[ $key ]['expires'] = $current_time + $duration;
+				}
+
+				if ( ! $has_report_token && [] !== $new_token_data ) {
+					$tokens[] = $new_token_data;
+				}
+				return $tokens;
 			}
 		);
 
-		update_option( 'burst_share_tokens', array_values( $tokens ), false );
+		if ( ! $is_stored ) {
+			self::error_log( "Could not refresh the share token of report $report_id: the story link is missing or expires early." );
+		}
+	}
+
+	/**
+	 * Revoke a share token.
+	 *
+	 * @param string $token The token to revoke.
+	 * @return bool Whether the token is gone from the stored list.
+	 */
+	private function revoke_token( string $token ): bool {
+		if ( ! $this->user_can_manage() || empty( $token ) ) {
+			return false;
+		}
+
+		return Share_Token_Store::remove_token( $token );
 	}
 
 	/**
@@ -399,7 +404,10 @@ class Share_Tokens {
 	}
 
 	/**
-	 * Generate a unique share token.
+	 * Generate a share token, or for a report that already has one, replace
+	 * that token's settings and keep its token string.
+	 *
+	 * Side effect: writes the stored token list.
 	 *
 	 * @param string $expiration    The expiration setting (never, 24h, 7d, 30d).
 	 * @param string $view_url      The view URL this token is for.
@@ -407,7 +415,7 @@ class Share_Tokens {
 	 * @param array  $shared_tabs   The tabs that are shared with this token.
 	 * @param array  $initial_state The initial state (date_range, filters).
 	 * @param int    $report_id Optional, the report ID this token is for.
-	 * @return string The generated token.
+	 * @return string The token, or '' when the user may not create links or the list could not be written.
 	 */
 	private function generate_token(
 		string $expiration = '7d',
@@ -421,15 +429,64 @@ class Share_Tokens {
 			return '';
 		}
 
-		// Flush rewrite rules only once when the first token is created.
-		// Covers both manually created share links and auto-generated report tokens.
-		if ( ! is_array( get_option( 'burst_share_tokens', false ) ) ) {
+		$this->maybe_schedule_rewrite_flush();
+		$token_data = $this->build_token_data( $expiration, $view_url, $permissions, $shared_tabs, $initial_state, $report_id );
+		$token      = $token_data['token'];
+
+		$is_stored = Share_Token_Store::update(
+			static function ( array $existing_tokens ) use ( $token_data, $report_id, &$token ): array {
+				// A report keeps one token: reuse its token string with the new settings.
+				if ( $report_id > 0 ) {
+					foreach ( $existing_tokens as $key => $existing_token ) {
+						if ( is_array( $existing_token ) && Share_Token_Store::belongs_to_report( $existing_token, $report_id ) ) {
+							$token                   = $existing_token['token'];
+							$token_data['token']     = $token;
+							$existing_tokens[ $key ] = $token_data;
+							return $existing_tokens;
+						}
+					}
+				}
+
+				$existing_tokens[] = $token_data;
+				return $existing_tokens;
+			}
+		);
+
+		return $is_stored ? $token : '';
+	}
+
+	/**
+	 * Flush the rewrite rules once, when the first token is created, so the
+	 * share URLs resolve. Covers both manually created share links and
+	 * auto-generated report tokens.
+	 *
+	 * Side effect: sets the burst_flush_rewrite_rules transient.
+	 */
+	private function maybe_schedule_rewrite_flush(): void {
+		if ( ! is_array( get_option( Share_Token_Store::OPTION_NAME, false ) ) ) {
 			set_transient( 'burst_flush_rewrite_rules', true, 60 );
 		}
+	}
 
-		$token           = '';
-		$existing_tokens = get_option( 'burst_share_tokens', [] );
-
+	/**
+	 * Build the stored data for a new token.
+	 *
+	 * @param string $expiration    The expiration setting (never, 24h, 7d, 30d).
+	 * @param string $view_url      The view URL this token is for.
+	 * @param array  $permissions   The permissions for this token.
+	 * @param array  $shared_tabs   The tabs that are shared with this token.
+	 * @param array  $initial_state The initial state (date_range, filters).
+	 * @param int    $report_id     The report ID this token is for, 0 for a share link.
+	 * @return array<string, mixed> The token data, with a new token string.
+	 */
+	private function build_token_data(
+		string $expiration,
+		string $view_url,
+		array $permissions,
+		array $shared_tabs,
+		array $initial_state,
+		int $report_id
+	): array {
 		// Calculate expiration time.
 		$expiration_seconds = self::EXPIRATION_MAP[ $expiration ] ?? self::EXPIRATION_MAP['7d'];
 		$expires            = $expiration_seconds > 0 ? time() + $expiration_seconds : 0;
@@ -438,16 +495,14 @@ class Share_Tokens {
 		$permissions   = array_merge( self::DEFAULT_PERMISSIONS, $permissions );
 		$initial_state = array_merge( self::DEFAULT_INITIAL_STATE, $initial_state );
 
-		if ( isset( $permissions['can_change_date_range'] ) && ! $permissions['can_change_date_range'] ) {
-			if ( empty( $initial_state['date_range']['start'] ) ) {
-				$initial_state['date_range']['start'] = gmdate( 'Y-m-d', strtotime( '-30 days' ) );
-			}
-			if ( empty( $initial_state['date_range']['end'] ) ) {
-				$initial_state['date_range']['end'] = gmdate( 'Y-m-d' );
-			}
+		// A link without the date permission is pinned to its period, so it needs a complete one.
+		if ( empty( $permissions['can_change_date'] ) ) {
+			$date_range                  = is_array( $initial_state['date_range'] ) ? $initial_state['date_range'] : [];
+			$initial_state['date_range'] = self::complete_date_range( $date_range );
 		}
 
-		$token_data = [
+		return [
+			'token'         => $this->random_token(),
 			'expires'       => $expires,
 			// always update created date, to update expiration.
 			'created'       => time(),
@@ -457,28 +512,53 @@ class Share_Tokens {
 			'initial_state' => $initial_state,
 			'report_id'     => $report_id,
 		];
+	}
 
-		// if we have a report id, check if a token with this report_id already exists. If so, use that token.
-		if ( $report_id > 0 ) {
-			foreach ( $existing_tokens as $key => $existing_token ) {
-				if ( $existing_token['report_id'] === $report_id ) {
-					$token                   = $existing_token['token'];
-					$token_data['token']     = $token;
-					$existing_tokens[ $key ] = $token_data;
-				}
-			}
+	/**
+	 * Complete the stored period of a share link. A missing or invalid end date
+	 * becomes today in the site's timezone, a missing or invalid start date
+	 * becomes 30 days before the end. A link without the date permission then
+	 * always has a period to be pinned to, instead of serving any requested dates.
+	 *
+	 * @param array<string, mixed> $date_range The stored start and end date (Y-m-d).
+	 * @return array<string, string> The start and end date (Y-m-d), both set.
+	 */
+	public static function complete_date_range( array $date_range ): array {
+		$timezone = new \DateTimeZone( 'UTC' );
+		$end      = self::parse_date( $date_range['end'] ?? '', $timezone );
+		if ( null === $end ) {
+			$end = \DateTimeImmutable::createFromFormat( '!Y-m-d', wp_date( 'Y-m-d' ), $timezone );
 		}
 
-		// if we haven't found it, generate a new one.
-		if ( empty( $token ) ) {
-
-			$token               = bin2hex( random_bytes( 16 ) );
-			$token_data['token'] = $token;
-			$existing_tokens[]   = $token_data;
+		$start = self::parse_date( $date_range['start'] ?? '', $timezone );
+		if ( null === $start ) {
+			$start = $end->modify( '-30 days' );
 		}
 
-		update_option( 'burst_share_tokens', $existing_tokens, false );
-		return $token;
+		return [
+			'start' => $start->format( 'Y-m-d' ),
+			'end'   => $end->format( 'Y-m-d' ),
+		];
+	}
+
+	/**
+	 * Parse a stored Y-m-d date.
+	 *
+	 * @param mixed         $date     The stored date. Mixed: stored token data may hold any type, only a valid Y-m-d string is accepted.
+	 * @param \DateTimeZone $timezone The timezone to parse in.
+	 * @return \DateTimeImmutable|null The date at midnight, or null when it is not a valid Y-m-d date.
+	 */
+	private static function parse_date( mixed $date, \DateTimeZone $timezone ): ?\DateTimeImmutable {
+		if ( ! is_string( $date ) ) {
+			return null;
+		}
+
+		$parsed = \DateTimeImmutable::createFromFormat( '!Y-m-d', $date, $timezone );
+		if ( false === $parsed || $parsed->format( 'Y-m-d' ) !== $date ) {
+			return null;
+		}
+
+		return $parsed;
 	}
 
 	/**
@@ -648,7 +728,12 @@ class Share_Tokens {
 
 		if ( $action === 'revoke_share_link' ) {
 			$token = isset( $data['token'] ) ? self::sanitize_token( $data['token'] ) : '';
-			$this->revoke_token( $token );
+			if ( ! $this->revoke_token( $token ) ) {
+				return [
+					'success' => false,
+					'message' => __( 'The share link could not be revoked. Please try again.', 'burst-statistics' ),
+				];
+			}
 			$output = [
 				'success'     => true,
 				'share_links' => $this->get_share_links( 'link' ),

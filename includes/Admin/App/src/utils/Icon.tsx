@@ -134,24 +134,7 @@ import {
 	Info
 } from 'lucide-react';
 import { clsx } from 'clsx';
-
-// Color mapping from our custom colors to CSS variables
-const iconColors = {
-	'black-light': 'black-light',
-	black: 'text-black',
-	green: 'green',
-	yellow: 'yellow',
-	red: 'red',
-	blue: 'blue',
-	gray: 'gray-500',
-	lightgray: 'gray-300',
-	white: 'white',
-	'text-white': 'text-white',
-	current: 'current',
-	currentColor: 'current',
-	inherit: 'inherit',
-	gold: 'gold'
-};
+import { ICON_COLORS, resolveFillColor, resolveIconColor } from './iconColor';
 
 // Map existing icon names to Lucide icon components
 const iconComponents = {
@@ -308,6 +291,11 @@ const iconComponents = {
 	expand: Maximize2,
 	menu: Menu,
 	close: X,
+	x: X,
+	'file-text': FileText,
+	'rotate-cw': RefreshCw,
+	'refresh-cw': RefreshCw,
+	'link-2': Link,
 	'shield-check': ShieldCheck,
 	privacy: ShieldCheck,
 
@@ -325,7 +313,10 @@ const iconComponents = {
 
 // Define types for icon names and colors
 type IconName = keyof typeof iconComponents | string;
-type ColorName = keyof typeof iconColors | string;
+type ColorName = keyof typeof ICON_COLORS | string;
+
+/** All registered icon names, for the Storybook icon gallery. */
+export const ICON_NAMES = Object.keys( iconComponents );
 
 // Props interface for the Icon component
 interface IconProps {
@@ -339,18 +330,11 @@ interface IconProps {
 	style?: React.CSSProperties;
 }
 
-const resolveColor = ( color: string ): string | undefined => {
-	if ( 'currentColor' === color || 'current' === color || 'inherit' === color ) {
-		return undefined;
-	}
-	return iconColors[color as keyof typeof iconColors] || color;
-};
-
 const Icon = memo(
 	({
 		style = {},
 		name = 'bullet',
-		color = 'black',
+		color,
 		size = 18,
 		strokeWidth = 1.5,
 		tooltip,
@@ -358,8 +342,9 @@ const Icon = memo(
 		className
 	}: IconProps ) => {
 
-		// Get color value from our color mappings or use the provided color directly
-		const colorVal = resolveColor( color );
+		// A colour class in className sets the colour when no color is given; see resolveIconColor().
+		const colorVal = resolveIconColor( color, className );
+		const fillVal = resolveFillColor( color );
 
 		// Get the icon component or fallback to Circle
 		const IconComponent =
@@ -389,7 +374,7 @@ const Icon = memo(
 				return (
 					<Circle
 						{...iconProps}
-						className={colorVal && `fill-${colorVal}`}
+						className={fillVal && `fill-${fillVal}`}
 					/>
 				);
 			}
@@ -399,7 +384,7 @@ const Icon = memo(
 				return (
 					<Star
 						{...iconProps}
-						className={colorVal && `fill-${colorVal}`}
+						className={fillVal && `fill-${fillVal}`}
 					/>
 				);
 			}

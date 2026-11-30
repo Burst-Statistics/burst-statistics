@@ -17,7 +17,7 @@ use Burst\Admin\Import\Import_Manager;
 use Burst\Admin\Import\Interfaces\Import_Adapter;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Database_Helper;
-use ZipArchive;
+use Burst\Admin\Import\Helpers\Zip_Member_Extractor;
 
 defined( 'ABSPATH' ) || die();
 
@@ -27,6 +27,13 @@ defined( 'ABSPATH' ) || die();
 class Burst_Adapter implements Import_Adapter {
 	use Admin_Helper;
 	use Database_Helper;
+
+	/**
+	 * Name pattern of the SQL dump inside a zip backup. The header preview
+	 * and the import both pick the first member that matches, so they read
+	 * the same dump.
+	 */
+	private const SQL_MEMBER_PATTERN = '/\.sql(\.gz)?$/i';
 
 	/**
 	 * Staging tables known to exist in this process, keyed by full table name.
@@ -290,7 +297,7 @@ class Burst_Adapter implements Import_Adapter {
 				$state['file_offset']  = 0;
 			} else {
 				// .zip (only produced when zlib/gzopen is unavailable, and then
-				// typically small). ZipArchive extraction is all-or-nothing, so it
+				// typically small). Copying the dump member out is all-or-nothing, so it
 				// runs in a single 'preparing' iteration with UI feedback.
 				if ( 'preparing' !== $phase ) {
 					$state['phase']         = 'preparing';
@@ -857,7 +864,7 @@ class Burst_Adapter implements Import_Adapter {
 		// Insert only the fields we synthesize that also exist in the live schema
 		// (mirrors the previous array_intersect_key filter), never the full column
 		// list, so we don't force NULL into columns we don't set.
-		$stat_field_keys = [ 'page_url', 'time', 'time_on_page', 'referrer', 'session_id', 'uid_id', 'parameters', 'page_id', 'page_type', 'device_resolution_id', 'status', 'max_scroll' ];
+		$stat_field_keys = [ 'page_url', 'time', 'time_on_page', 'referrer', 'session_id', 'uid_id', 'parameters', 'page_id', 'page_url_id', 'page_type', 'device_resolution_id', 'status', 'max_scroll' ];
 		$target_cols     = array_values( array_filter( $stat_field_keys, static fn( $c ) => isset( $live_stats_cols[ $c ] ) ) );
 
 		// Only record the (large) old->new statistics id-map when the backup has
@@ -909,6 +916,8 @@ class Burst_Adapter implements Import_Adapter {
 				}
 			}
 			$batch_pageurl_map = empty( $needed_pageurl_ids ) ? [] : $this->fetch_id_map( $map_table, 'page_url', array_keys( $needed_pageurl_ids ) );
+			$source_url_ids    = array_values( array_filter( array_unique( array_map( 'intval', array_column( $stats_rows, 'page_url_id' ) ) ), static fn( int $id ): bool => $id > 0 ) );
+			$dictionary_id_map = empty( $source_url_ids ) ? [] : $this->fetch_id_map( $map_table, 'page_url_id', $source_url_ids );
 
 			$insert_buffer  = [];
 			$old_ids_buffer = [];
@@ -972,6 +981,11 @@ class Burst_Adapter implements Import_Adapter {
 					'status'               => (int) ( $row['status'] ?? 200 ),
 					'max_scroll'           => (int) ( $row['max_scroll'] ?? 0 ),
 				];
+				if ( isset( $live_stats_cols['page_url_id'] ) ) {
+					// A signed post-ID map cannot be used as a dictionary-row reference.
+					$source_url_id             = (int) ( $row['page_url_id'] ?? 0 );
+					$stats_data['page_url_id'] = (int) ( $dictionary_id_map[ $source_url_id ] ?? $this->resolve_page_url_id( $stats_data['page_url'] ) );
+				}
 
 				// Track dropped columns not present in live statistics schema.
 				foreach ( $stats_data as $k => $v ) {
@@ -1349,7 +1363,8 @@ class Burst_Adapter implements Import_Adapter {
 						// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 					}
 
-					$pairs = [];
+					$pairs            = [];
+					$dictionary_pairs = [];
 					foreach ( $rows as $r ) {
 						$old  = (int) ( $r['ID'] ?? 0 );
 						$u    = (string) ( $r['page_url'] ?? '' );
@@ -1357,10 +1372,12 @@ class Burst_Adapter implements Import_Adapter {
 						if ( $old <= 0 || '' === $u || ! isset( $existing[ $u ] ) ) {
 							continue;
 						}
-						[ $dest_id, $dest_pid ] = $existing[ $u ];
-						$pairs[ $old ]          = $dest_pid > 0 ? $dest_pid : -$dest_id;
+						[ $dest_id, $dest_pid ]   = $existing[ $u ];
+						$pairs[ $old ]            = $dest_pid > 0 ? $dest_pid : -$dest_id;
+						$dictionary_pairs[ $old ] = $dest_id;
 					}
 					$this->record_id_mappings( $map_table, 'page_url', $pairs );
+					$this->record_id_mappings( $map_table, 'page_url_id', $dictionary_pairs );
 					$state['dict_last']['page_urls'] = $last;
 
 					if ( count( $rows ) < 1000 ) {
@@ -2108,36 +2125,18 @@ class Burst_Adapter implements Import_Adapter {
 			return (string) $content;
 		}
 
-		if ( str_ends_with( $filename, '.zip' ) && class_exists( 'ZipArchive' ) ) {
-			$zip = new ZipArchive();
-			if ( true === $zip->open( $file_path ) ) {
-				$preview_content = '';
-				// phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
-				for ( $i = 0; $i < $zip->numFiles; $i++ ) {
-					$stat = $zip->statIndex( $i );
-					if ( $stat && preg_match( '/\.sql(\.gz)?$/i', (string) $stat['name'] ) ) {
-						$stream = $zip->getStream( $stat['name'] );
-						if ( $stream ) {
-							// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-							$raw = fread( $stream, $bytes * 2 );
-							// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-							fclose( $stream );
-							$raw_string = false !== $raw ? $raw : '';
-							if ( str_ends_with( strtolower( (string) $stat['name'] ), '.gz' ) && function_exists( 'gzdecode' ) ) {
-								// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-								$decoded         = @gzdecode( $raw_string );
-								$preview_content = false !== $decoded ? $decoded : $raw_string;
-							} else {
-								$preview_content = $raw_string;
-							}
-							break;
-						}
-					}
-				}
-				$zip->close();
-				return $preview_content;
+		if ( str_ends_with( $filename, '.zip' ) ) {
+			$member = Zip_Member_Extractor::find_member( $file_path, self::SQL_MEMBER_PATTERN );
+			if ( '' === $member ) {
+				return '';
 			}
-			return '';
+			$raw_string = Zip_Member_Extractor::read_member( $file_path, $member, $bytes * 2 );
+			if ( str_ends_with( strtolower( $member ), '.gz' ) && function_exists( 'gzdecode' ) ) {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				$decoded = @gzdecode( $raw_string );
+				return false !== $decoded ? $decoded : $raw_string;
+			}
+			return $raw_string;
 		}
 
 		// Plain text SQL.
@@ -2262,33 +2261,44 @@ class Burst_Adapter implements Import_Adapter {
 			return $dest_sql;
 		}
 
-		if ( str_ends_with( $filename, '.zip' ) && class_exists( 'ZipArchive' ) ) {
-			$zip = new ZipArchive();
-			if ( true === $zip->open( $file_path ) ) {
-				$extract_dir = dirname( $file_path ) . '/burst_extracted_' . $import_id;
-				wp_mkdir_p( $extract_dir );
-				$zip->extractTo( $extract_dir );
-				$zip->close();
-
-				$files = glob( $extract_dir . '/*.sql*' );
-				if ( ! empty( $files[0] ) ) {
-					$extracted = $files[0];
-					if ( str_ends_with( strtolower( $extracted ), '.sql' ) ) {
-						// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_copy
-						copy( $extracted, $dest_sql );
-						wp_delete_file( $extracted );
-						return $dest_sql;
-					}
-					if ( str_ends_with( strtolower( $extracted ), '.gz' ) ) {
-						$sub_res = $this->prepare_working_file( $extracted, $import_id );
-						wp_delete_file( $extracted );
-						return $sub_res;
-					}
-				}
-			}
+		if ( str_ends_with( $filename, '.zip' ) ) {
+			return $this->prepare_working_file_from_zip( $file_path, $dest_sql, $import_id );
 		}
 
 		return '';
+	}
+
+	/**
+	 * Write the SQL dump inside a zip backup to the working SQL file.
+	 *
+	 * Only the first .sql or .sql.gz member is read; the archive is never
+	 * extracted, so other entries (a .php or .htaccess file, for example)
+	 * never reach the web-accessible upload sandbox. A .sql.gz member is
+	 * written next to the working file, decompressed and then removed.
+	 *
+	 * @param string $zip_path  Uploaded zip path.
+	 * @param string $dest_sql  Working SQL file path.
+	 * @param int    $import_id Import ID.
+	 * @return string Working SQL file path, or an empty string when the zip holds no readable dump.
+	 */
+	private function prepare_working_file_from_zip( string $zip_path, string $dest_sql, int $import_id ): string {
+		$member = Zip_Member_Extractor::find_member( $zip_path, self::SQL_MEMBER_PATTERN );
+		if ( '' === $member ) {
+			return '';
+		}
+
+		if ( ! str_ends_with( strtolower( $member ), '.gz' ) ) {
+			return Zip_Member_Extractor::extract_member( $zip_path, $member, $dest_sql ) ? $dest_sql : '';
+		}
+
+		$dest_gz = $dest_sql . '.gz';
+		if ( ! Zip_Member_Extractor::extract_member( $zip_path, $member, $dest_gz ) ) {
+			return '';
+		}
+		$working_file = $this->prepare_working_file( $dest_gz, $import_id );
+		wp_delete_file( $dest_gz );
+
+		return $working_file;
 	}
 
 	/**

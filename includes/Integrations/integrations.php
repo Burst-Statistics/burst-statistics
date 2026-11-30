@@ -23,7 +23,8 @@ defined( 'ABSPATH' ) || die( 'you do not have access to this page!' );
 return [
 	// Consent plugins.
 	'complianz'                   => [
-		'constant_or_function' => 'cmplz_version',
+		// The class, not the version constant: Complianz renamed cmplz_version to CMPLZ_VERSION (free 7.4.0).
+		'constant_or_function' => 'COMPLIANZ',
 		'label'                => 'Complianz GDPR/CCPA',
 		'category'             => 'consent',
 		'status'               => 'enhances_consent_compatibility',

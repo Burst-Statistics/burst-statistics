@@ -200,12 +200,22 @@ class Event_Synthesizer {
 			self::$page_id_cache[ $page_url ] = $page_id;
 		}
 
+		// Dictionary reference, written once the migration added the column
+		// (null leaves the column out of the INSERT). A negative page_id is
+		// already -dictionary ID; otherwise resolve like the tracker, so the
+		// row also carries the post id.
+		$page_url_id = null;
+		if ( $this->page_url_id_writes_ready() ) {
+			$page_url_id = $page_id < 0 ? -$page_id : $this->resolve_page_identifiers( $page_url, $page_id )['page_url_id'];
+		}
+
 		return [
 			'import_id'          => $import_id,
 			'cleaned_date'       => $cleaned_date,
 			'base_time'          => $base_time,
 			'page_url'           => $page_url,
 			'page_id'            => $page_id,
+			'page_url_id'        => $page_url_id,
 			'pageviews'          => $pageviews,
 			'visitors'           => $visitors,
 			'views_per_visitor'  => max( 1, (int) ceil( $pageviews / $visitors ) ),
@@ -321,6 +331,9 @@ class Event_Synthesizer {
 						'session_id'   => $session_id,
 					];
 
+					if ( null !== $record['page_url_id'] ) {
+						$stat_data['page_url_id'] = $record['page_url_id'];
+					}
 					if ( ! $record['uid_id_active'] ) {
 						$stat_data['uid'] = $uid_string;
 					}

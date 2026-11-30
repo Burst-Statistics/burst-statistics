@@ -240,9 +240,22 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 		}
 
 		/**
-		 * Check if user has required capability
+		 * Whether the current user may run the auto installer.
+		 *
+		 * Single site: activate_plugins. Multisite: manage_network_plugins,
+		 * because every step acts on the whole network: Burst Pro is activated
+		 * network-wide, deactivating it removes it from every site, the plugin
+		 * folder is shared and the license is handed over through a network
+		 * option. A site administrator holds activate_plugins on their own site
+		 * when the network enables the Plugins menu, so that is not enough.
+		 *
+		 * @return bool True when the user may run the auto installer.
 		 */
 		public function has_permission(): bool {
+			if ( is_multisite() ) {
+				return current_user_can( 'manage_network_plugins' );
+			}
+
 			return current_user_can( 'activate_plugins' );
 		}
 
@@ -590,7 +603,7 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 				WP_Filesystem();
 			}
 
-			if ( ! $error && ! current_user_can( 'activate_plugins' ) ) {
+			if ( ! $error && ! $this->has_permission() ) {
 				$error   = true;
 				$message = 'You do not have permission to install plugins!';
 			}
@@ -707,7 +720,7 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 			$message = '';
 			$success = false;
 
-			if ( ! current_user_can( 'activate_plugins' ) ) {
+			if ( ! $this->has_permission() ) {
 				return [
 					'success' => $success,
 					'message' => $message,
@@ -914,13 +927,14 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 					return $this->verify_package( $reply, $package, $version );
 				};
 
-				add_filter( 'upgrader_pre_download', $verify_callback, 10, 2 );
+				// Last priority: a filter that runs after the verification could still replace the verified file.
+				add_filter( 'upgrader_pre_download', $verify_callback, PHP_INT_MAX, 2 );
 
 				$skin     = new \WP_Ajax_Upgrader_Skin();
 				$upgrader = new \Plugin_Upgrader( $skin );
 				$result   = $upgrader->install( $download_link );
 
-				remove_filter( 'upgrader_pre_download', $verify_callback, 10 );
+				remove_filter( 'upgrader_pre_download', $verify_callback, PHP_INT_MAX );
 
 				if ( $result && ! is_wp_error( $result ) ) {
 					Admin_Options::update( Admin_Option_Category::CORE, 'auto_installed', true );
@@ -997,11 +1011,12 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 		 * @param mixed  $reply   Explained: WP hook upgrader_pre_download passes mixed (string file path, WP_Error, or false).
 		 * @param string $package The package URL.
 		 * @param string $version Version offered by the license server.
-		 * @return mixed Explained: mirrors the hook: the verified file path, a WP_Error, or the earlier reply.
+		 * @return mixed Explained: mirrors the hook: the verified file path or a WP_Error.
 		 */
 		private function verify_package( mixed $reply, string $package, string $version ): mixed {
-			if ( false !== $reply ) {
-				return $reply;
+			// This filter is only added while the auto-installer installs Burst Pro, so every reply here is ours to verify.
+			if ( is_wp_error( $reply ) ) {
+				return \Burst\Admin\Update_Verification\Package_Verifier::discard_softfail_file( $reply );
 			}
 
 			if ( '' === $version ) {
@@ -1009,6 +1024,12 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 					'burst_autoinstall_missing_version',
 					__( 'Could not determine expected version for update verification.', 'burst-statistics' )
 				);
+			}
+
+			// Reject a malformed version before downloading anything; it is checked again during verification.
+			$version_error = \Burst\Admin\Update_Verification\Package_Verifier::check_version_format( $version );
+			if ( is_wp_error( $version_error ) ) {
+				return $version_error;
 			}
 
 			// The version comes from the license server, so an older version must not be a way around the signature.
@@ -1019,11 +1040,7 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 				);
 			}
 
-			if ( ! function_exists( 'download_url' ) ) {
-				require_once ABSPATH . 'wp-admin/includes/file.php';
-			}
-
-			$temp_file = download_url( $package );
+			$temp_file = \Burst\Admin\Update_Verification\Package_Verifier::get_package_file( $reply, $package );
 			if ( is_wp_error( $temp_file ) ) {
 				return $temp_file;
 			}

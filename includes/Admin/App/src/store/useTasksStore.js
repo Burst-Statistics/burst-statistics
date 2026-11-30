@@ -7,6 +7,7 @@ const useTasks = create(
 		( set, get ) => ({
 			filter: 'all',
 			tasks: [],
+			fixingTasks: [],
 			filteredTasks: [],
 			error: false,
 			loading: true,
@@ -25,8 +26,24 @@ const useTasks = create(
 				set( () => ({ filteredTasks }) );
 			},
 			fixTask: async( taskId ) => {
-				await doAction( 'fix_task', { task_id: taskId });
-				get().getTasks();
+
+				// A fix can take a while (a retry downloads a file), so a task
+				// that is being fixed does not start a second request.
+				if ( get().fixingTasks.includes( taskId ) ) {
+					return false;
+				}
+				set({ fixingTasks: [ ...get().fixingTasks, taskId ] });
+				try {
+					await doAction( 'fix_task', { task_id: taskId });
+
+					// Wait for the new list, so the task stays busy until it is gone.
+					await get().getTasks();
+				} finally {
+					set({
+						fixingTasks: get().fixingTasks.filter( ( id ) => id !== taskId )
+					});
+				}
+				return true;
 			},
 			getTasks: async() => {
 				try {

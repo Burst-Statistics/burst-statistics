@@ -1,0 +1,83 @@
+/*
+ * Make loading feel progressive instead of popping in. A block's frame
+ * matches the skeleton it replaces, so the skeleton's lines crossfade into
+ * the block's content, staggered over the blocks that share a parent.
+ * Opacity and transform do not move the layout, so this adds no layout shift.
+ * Only on the first load: index.tsx removes .burst-first-load when the user
+ * moves to another page, so page changes swap content without a skeleton.
+ */
+@media (prefers-reduced-motion: no-preference) {
+	.burst-first-load .burst-block-enter {
+		--burst-enter-delay: 0ms;
+		--burst-enter-duration: 300ms;
+	}
+
+	.burst-first-load .burst-block-enter:nth-child(2 of .burst-block-enter) {
+		--burst-enter-delay: 60ms;
+	}
+
+	.burst-first-load .burst-block-enter:nth-child(3 of .burst-block-enter) {
+		--burst-enter-delay: 120ms;
+	}
+
+	.burst-first-load .burst-block-enter:nth-child(n + 4 of .burst-block-enter) {
+		--burst-enter-delay: 180ms;
+	}
+
+	/*
+	 * Fill backwards only: a filled end state would leave each child a
+	 * stacking context and a containing block for fixed descendants, which
+	 * traps non-portaled popovers and tooltips behind later content.
+	 */
+	.burst-first-load .burst-block-enter > * {
+		animation: burst-block-enter var(--burst-enter-duration) cubic-bezier(0.215, 0.61, 0.355, 1) backwards;
+		animation-delay: var(--burst-enter-delay);
+	}
+
+	/*
+	 * The lines of SkeletonBlock, painted on the block until its content is
+	 * in, so a block never shows empty while it waits for its turn.
+	 */
+	.burst-first-load .burst-block-enter::before {
+		--burst-line: linear-gradient(var(--color-gray-200), var(--color-gray-200));
+		content: "";
+		position: absolute;
+		inset: 1.25rem;
+		pointer-events: none;
+		background-image: var(--burst-line), var(--burst-line), var(--burst-line), var(--burst-line), var(--burst-line), var(--burst-line), var(--burst-line), var(--burst-line);
+		background-repeat: no-repeat;
+		background-size: 50% 1.5rem, 80% 1.5rem, 100% 1.5rem, 83.333% 1.5rem, 80% 1.5rem, 83.333% 1.5rem, 100% 1.5rem, 83.333% 1.5rem;
+		background-position: 0 0, 0 2.75rem, 0 5.5rem, 0 8.25rem, 0 11rem, 0 13.75rem, 0 16.5rem, 0 19.25rem;
+		animation: burst-fade-out var(--burst-enter-duration) ease-out both;
+		animation-delay: var(--burst-enter-delay);
+	}
+
+	/* Frameless blocks (OtherPluginsBlock) never had a skeleton to fade from. */
+	.burst-first-load .burst-block-enter.border-transparent::before {
+		content: none;
+	}
+
+	/* The header replaces a single placeholder bar, so it only fades. */
+	.burst-header-enter > * {
+		animation: burst-fade-in 300ms ease-out backwards;
+	}
+}
+
+@keyframes burst-block-enter {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+}
+
+@keyframes burst-fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+@keyframes burst-fade-out {
+	to {
+		opacity: 0;
+	}
+}

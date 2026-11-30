@@ -3,6 +3,7 @@ import { Block } from '@/components/Blocks/Block';
 import { BlockContent } from '@/components/Blocks/BlockContent';
 import { BlockHeading } from '@/components/Blocks/BlockHeading';
 import ActivationCopy from '@/components/Upsell/ActivationCopy';
+import { getNoPropertyMessage } from '@/utils/searchConsoleMessages';
 import OverlayBlock from '@/components/Upsell/OverlayBlock';
 
 interface SearchQueriesAccessStateProps {
@@ -30,10 +31,11 @@ export const SearchQueriesOverlay = ({
  */
 export const SearchQueriesPropertyState = ({
 	propertyStatus,
+	siteUrl,
 	className
-}: SearchQueriesAccessStateProps & { propertyStatus: string | null }) => {
+}: SearchQueriesAccessStateProps & { propertyStatus: string | null; siteUrl: string }) => {
 	const message = 'none' === propertyStatus ?
-		__( 'No Search Console property matches this site URL.', 'burst-statistics' ) :
+		getNoPropertyMessage( siteUrl ) :
 		__( 'Checking your Google Search Console properties…', 'burst-statistics' );
 
 	return (

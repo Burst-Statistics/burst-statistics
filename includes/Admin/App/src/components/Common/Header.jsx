@@ -3,7 +3,6 @@ import { Link, useLocation } from '@tanstack/react-router';
 import clsx from 'clsx';
 import { __ } from '@wordpress/i18n';
 import { useAttachmentUrl } from '@/hooks/useAttachmentUrl';
-import useBurstChunkTranslations from '@/hooks/useBurstChunkTranslations';
 import useLicenseData from '@/hooks/useLicenseData';
 import useSettingsData from '@/hooks/useSettingsData';
 import useShareableLinkStore from '@/store/useShareableLinkStore';
@@ -36,8 +35,6 @@ const LOGO_CLASS = 'h-11 w-auto px-0 py-2';
  */
 // fallow-ignore-next-line complexity
 const Header = () => {
-	useBurstChunkTranslations();
-
 	const location = useLocation();
 	const isStory = '/story' === location.pathname;
 	const isShareableLinkViewer = useShareableLinkStore( ( state ) => state.isShareableLinkViewer );
@@ -90,7 +87,7 @@ const Header = () => {
 	return (
 		<div className="bg-white shadow-sm">
 			<SubscriptionHeader />
-			<div className="mx-auto flex max-w-(--breakpoint-2xl) items-center gap-5 px-3 @lg:px-10 @max-lg:justify-between @max-lg:px-4 min-h-16">
+			<div className="burst-header-enter mx-auto flex max-w-(--breakpoint-2xl) items-center gap-5 px-3 @lg:px-10 @max-lg:justify-between @max-lg:px-4 min-h-16">
 
 				{/* Logo — visible on all screen sizes. Smaller height below lg breakpoint. */}
 				<div className="pr-2 @max-lg:pr-0 shrink-0">

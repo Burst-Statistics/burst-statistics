@@ -35,7 +35,7 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 		 *
 		 * @var string
 		 */
-		public const BUILD = '3.7.5';
+		public const BUILD = '3.7.6';
 
 		/**
 		 * Constructor
@@ -274,7 +274,8 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 
 
 		/**
-		 * Delete an existing report
+		 * Delete an existing report, and with it the share token of its story
+		 * link (see Report::delete()).
 		 *
 		 * @param array<string, mixed> $data The data for the report deletion.
 		 * @return array<string, mixed> The output array.
@@ -522,7 +523,7 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 					'methods'             => \WP_REST_Server::CREATABLE,
 					'callback'            => [ $this, 'do_action' ],
 					'permission_callback' => function () {
-						return $this->has_admin_access();
+						return $this->user_can_manage();
 					},
 				]
 			);
@@ -535,7 +536,8 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 		 * @return \WP_REST_Response The REST response object.
 		 */
 		public function do_action( \WP_REST_Request $request ): \WP_REST_Response {
-			$action = sanitize_title( $request->get_param( 'action' ) );
+			// The routed action, not a body or query parameter that overrides it.
+			$action = sanitize_title( burst_loader()->admin->app->get_requested_action( $request ) );
 			$action = sprintf( 'report-%s', $action );
 
 			$request->set_param( 'action', $action );

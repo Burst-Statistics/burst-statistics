@@ -217,7 +217,8 @@ class Settings_Data extends Data_Collector {
 			'burst_version'                       => BURST_VERSION,
 			'subscription_tier'                   => $this->get_subscription_tier(),
 			'excluded_user_roles'                 => $this->get_option( 'user_role_blocklist', [] ),
-			'uses_ip_exclusion'                   => $this->get_burst_setting_bool( 'ip_blocklist' ),
+			// A list of addresses, not a switch: any content means the exclusion is in use.
+			'uses_ip_exclusion'                   => $this->is_filled( $this->get_option( 'ip_blocklist', '' ) ),
 			// Derived, not stored: free always tracks country, Pro always tracks city.
 			'geo_ip_database_type'                => defined( 'BURST_PRO_FILE' ) ? 'city' : 'country',
 			'archive_mode'                        => $this->get_option( 'archive_data', 'none' ),
@@ -244,10 +245,13 @@ class Settings_Data extends Data_Collector {
 			'burst_headless_domain'               => defined( 'BURST_HEADLESS_DOMAIN' ),
 			'enable_beta_features'                => $this->get_burst_setting_bool( 'beta' ),
 			'enable_search_console'               => $this->get_burst_setting_bool( 'enable_search_console' ),
+			'enable_ai_crawler'                   => $this->get_burst_setting_bool( 'enable_ai_crawler', false ),
+			'ai_crawler_cache_exclude'            => $this->get_burst_setting_bool( 'ai_crawler_cache_exclude', false ),
 			'plugin_update_suggestions'           => $this->get_burst_setting_bool( 'plugin_update_suggestions', true ),
 			'plugin_update_scheduling'            => $this->get_burst_setting_bool( 'plugin_update_scheduling', false ),
 			'burst_tour_completed'                => $this->normalize_option_boolean( Admin_Options::get( Admin_Option_Category::CORE, 'tour_completed', false ) ),
 			'burst_tour_last_section'             => (string) Admin_Options::get( Admin_Option_Category::CORE, 'tour_last_section', '' ),
+			'enable_slack_notifications'          => Features_Data::SLACK_NOT_CONNECTED !== Features_Data::get_slack_connect_method(),
 		];
 	}
 
