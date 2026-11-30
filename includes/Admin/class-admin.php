@@ -15,6 +15,7 @@ use Burst\Admin\Data_Sharing\Data_Sharing;
 use Burst\Admin\Diagnostics\Tracking_Diagnostics;
 use Burst\Admin\Diagnostics\Tracking_Health_Email;
 use Burst\Admin\DB_Upgrade\DB_Upgrade;
+use Burst\Admin\DB_Upgrade\Page_Url_Id_Migration;
 use Burst\Admin\Debug\Debug;
 use Burst\Admin\Editor\Editor;
 use Burst\Admin\DomainTypes\Admin_Option_Category;
@@ -33,6 +34,7 @@ use Burst\Admin\Engagement\Page_Weight;
 use Burst\Admin\Engagement\Reading_Engagement;
 use Burst\Admin\Share\Share;
 use Burst\Admin\Tour\Tour;
+use Burst\Admin\Uptime\Uptime;
 use Burst\Admin\Geo_Ip\Geo_Ip;
 use Burst\Admin\Statistics\Geo_Statistics;
 use Burst\Admin\Statistics\Green_Hosting;
@@ -93,10 +95,10 @@ class Admin {
 			add_action( 'burst_after_updated_goals', [ $this, 'create_js_file' ], 10, 1 );
 			add_action( 'burst_after_saved_fields', [ $this, 'create_js_file' ], 10, 1 );
 			add_action( 'burst_daily', [ $this, 'create_js_file' ] );
-			// The baked should_load_ecommerce tracking option depends on which ecommerce
-			// plugin is active, so the combined js file must be refreshed on (de)activation.
-			add_action( 'activated_plugin', [ $this, 'schedule_js_file_refresh_on_plugin_change' ] );
-			add_action( 'deactivated_plugin', [ $this, 'schedule_js_file_refresh_on_plugin_change' ] );
+			// The baked should_load_ecommerce and consent_api_active tracking options depend on
+			// which plugins are active, so the combined js file must be refreshed on (de)activation.
+			add_action( 'activated_plugin', [ $this, 'schedule_js_file_refresh_on_plugin_change' ], 10, 2 );
+			add_action( 'deactivated_plugin', [ $this, 'schedule_js_file_refresh_on_plugin_change' ], 10, 2 );
 			add_action( 'burst_create_js_file', [ $this, 'create_js_file' ] );
 			add_action( 'burst_daily', [ $this, 'schedule_detect_malicious_data_cron' ] );
 			add_action( 'burst_detect_malicious_data', [ $this, 'detect_malicious_data' ] );
@@ -105,11 +107,11 @@ class Admin {
 			add_action( 'wp_initialize_site', [ $this, 'create_js_file_for_new_site' ], 20, 1 );
 			add_action( 'admin_init', [ $this, 'activation' ], 3, 1 );
 			add_action( 'burst_activation', [ $this, 'setup_defaults' ], 20, 1 );
-			add_action( 'burst_activation', [ $this, 'run_table_init_hook' ], 10, 1 );
-			add_action( 'after_reset_stats', [ $this, 'run_table_init_hook' ], 10, 1 );
-			add_action( 'wp_initialize_site', [ $this, 'run_table_init_hook' ], 10, 1 );
-			add_action( 'burst_upgrade_before', [ $this, 'run_table_init_hook' ], 10, 1 );
-			add_action( 'burst_cron_table_upgrade', [ $this, 'run_table_init_hook' ], 10, 1 );
+			add_action( 'burst_activation', [ $this, 'run_table_init_hook' ], 10, 0 );
+			add_action( 'after_reset_stats', [ $this, 'run_table_init_hook' ], 10, 0 );
+			add_action( 'wp_initialize_site', [ $this, 'run_table_init_hook' ], 10, 0 );
+			add_action( 'burst_upgrade_before', [ $this, 'run_table_init_hook' ], 10, 0 );
+			add_action( 'burst_cron_table_upgrade', [ $this, 'run_table_init_hook' ], 10, 0 );
 			add_action( 'burst_daily', [ $this, 'validate_tasks' ] );
 			add_action( 'burst_validate_tasks', [ $this, 'validate_tasks' ] );
 			add_action( 'plugins_loaded', [ $this, 'init_wpcli' ] );
@@ -217,6 +219,9 @@ class Admin {
 
 			$this->share = new Share();
 			$this->share->init();
+
+			$uptime = new Uptime();
+			$uptime->init();
 		}
 	}
 
@@ -713,23 +718,48 @@ class Admin {
 	}
 
 	/**
-	 * Schedule a combined js file refresh when an ecommerce integration plugin is (de)activated.
+	 * Schedule a combined js file refresh when a plugin that changes the baked tracking
+	 * options is (de)activated: an ecommerce integration (should_load_ecommerce) or the
+	 * WP Consent API (consent_api_active).
 	 *
 	 * Deferred to a single cron event on purpose: during the (de)activation request itself the
-	 * baked should_load_ecommerce value would be stale — the ecommerce tracking filter was
-	 * registered from the pre-change plugin state, and plugin_is_active() checks constants
-	 * that are still loaded while a plugin is being deactivated.
+	 * baked values would be stale — the ecommerce tracking filter was registered from the
+	 * pre-change plugin state, and plugin_is_active() and is_wp_consent_api_active() check
+	 * constants and functions that are still loaded while a plugin is being deactivated.
 	 *
-	 * @param string $plugin Plugin file as passed by the (de)activated_plugin hooks.
+	 * A network-wide (de)activation changes the baked values on every site, so the refresh is
+	 * scheduled on the first 100 sites (the get_sites() default). The loop is capped to keep the
+	 * (de)activation request fast: a fatal here would leave the network change unsaved, and
+	 * burst_daily rebuilds the files of the remaining sites within a day.
+	 *
+	 * @param string $plugin       Plugin file as passed by the (de)activated_plugin hooks.
+	 * @param bool   $network_wide Whether the plugin was (de)activated for the whole network.
 	 */
-	public function schedule_js_file_refresh_on_plugin_change( string $plugin ): void {
-		if ( ! \Burst\burst_loader()->integrations->is_ecommerce_integration_plugin( $plugin ) ) {
+	public function schedule_js_file_refresh_on_plugin_change( string $plugin, bool $network_wide = false ): void {
+		if ( ! $this->plugin_change_affects_js_file( $plugin ) ) {
 			return;
 		}
 
-		if ( ! wp_next_scheduled( 'burst_create_js_file' ) ) {
-			wp_schedule_single_event( time() + 10, 'burst_create_js_file' );
+		if ( ! $network_wide || ! is_multisite() ) {
+			$this->schedule_js_file_refresh();
+			return;
 		}
+
+		foreach ( get_sites( [ 'fields' => 'ids' ] ) as $site_id ) {
+			switch_to_blog( (int) $site_id );
+			$this->schedule_js_file_refresh();
+			restore_current_blog();
+		}
+	}
+
+	/**
+	 * Check whether (de)activating this plugin changes a value baked into the combined js file.
+	 *
+	 * @param string $plugin Plugin file as passed by the (de)activated_plugin hooks.
+	 */
+	private function plugin_change_affects_js_file( string $plugin ): bool {
+		return dirname( $plugin ) === 'wp-consent-api'
+			|| \Burst\burst_loader()->integrations->is_ecommerce_integration_plugin( $plugin );
 	}
 
 	/**
@@ -745,14 +775,22 @@ class Admin {
 	}
 
 	/**
-	 * On Multisite site creation, run table init hook as well.
+	 * Install or update the Burst tables, on multisite for every site as well.
 	 *
+	 * Hooked with zero accepted arguments, so hook arguments (wp_initialize_site
+	 * passes a WP_Site) never reach $include_subsites.
+	 *
+	 * @param bool $include_subsites Whether to run burst_install_tables on every
+	 *                               site of the network too. A caller acting on
+	 *                               one site only (the reset) passes false, so a
+	 *                               site administrator does not run DDL on sites
+	 *                               they hold no role on.
 	 * @return bool True when burst_install_tables actually fired, false on each
 	 *              of the exits below: the install already ran in this request,
 	 *              the plugin is being uninstalled, or another request holds the
 	 *              upgrade lock.
 	 */
-	public function run_table_init_hook(): bool {
+	public function run_table_init_hook( bool $include_subsites = true ): bool {
 		// if already running, exit.
 		if ( defined( 'BURST_INSTALL_TABLES_RUNNING' ) ) {
 			return false;
@@ -777,7 +815,11 @@ class Admin {
 
 		do_action( 'burst_install_tables' );
 		// we need to run table creation across subsites as well.
-		if ( is_multisite() ) {
+		// Deliberately left reachable from a site admin: after "delete all data"
+		// on their own site, the next upgrade check runs this loop. It is the
+		// idempotent schema install that activation, upgrades and cron run anyway,
+		// so excluding that path is not worth its complexity.
+		if ( $include_subsites && is_multisite() ) {
 			$sites = get_sites();
 			if ( count( $sites ) > 0 ) {
 				foreach ( $sites as $site ) {
@@ -1159,12 +1201,17 @@ class Admin {
 		// check for action.
 		//phpcs:ignore
 		if ( isset( $_GET['action'] ) && $_GET['action'] === 'uninstall_delete_all_data' ) {
+			//phpcs:ignore
+			$networkwide = isset( $_GET['networkwide'] ) && $_GET['networkwide'] === '1';
+			// The scope comes from the request, so a site administrator could ask for it: only a user who manages network plugins may wipe and deactivate the whole network.
+			if ( $networkwide && ! current_user_can( 'manage_network_plugins' ) ) {
+				return;
+			}
+
 			define( 'BURST_NO_UPGRADE', true );
 			define( 'BURST_UNINSTALLING', true );
 			\Burst\burst_clear_scheduled_hooks();
 
-			//phpcs:ignore
-			$networkwide = isset( $_GET['networkwide'] ) && $_GET['networkwide'] === '1';
 			if ( $networkwide && is_multisite() ) {
 				$sites = get_sites();
 				if ( count( $sites ) > 0 ) {
@@ -1177,6 +1224,7 @@ class Admin {
 						restore_current_blog();
 					}
 				}
+				$this->delete_network_burst_configuration();
 			}
 			$this->delete_all_burst_data();
 			// Before delete_all_burst_configuration(), which removes the capability its guard checks.
@@ -1268,13 +1316,16 @@ class Admin {
 		delete_option( 'burst_db_upgrade_statistics_uid_id_last_id' );
 		delete_option( 'burst_db_upgrade_sessions_first_time_last_id' );
 		delete_option( 'burst_db_upgrade_sessions_has_pageview_last_id' );
+		// New IDs restart at 1, below the page_url_id repair's start.
+		( new Page_Url_Id_Migration() )->rescan_from_start();
 
 		// immediately run setup defaults, so db tables get made.
 		$this->setup_defaults();
 
-		// ensure any missing tables are created and lookups re-seeded.
+		// ensure any missing tables are created and lookups re-seeded. Only on
+		// this site: the reset only emptied this site's tables.
 		$this->release_upgrade_lock();
-		$this->run_table_init_hook();
+		$this->run_table_init_hook( false );
 
 		/**
 		 * Fires after all Burst data has been reset, so features can drop the
@@ -1370,7 +1421,12 @@ class Admin {
 	}
 
 	/**
-	 * Delete all options and capabilities
+	 * Delete the Burst options and capabilities of the current site.
+	 *
+	 * Other sites and the network options are left alone, so a site administrator
+	 * only removes the configuration of their own site. The network-wide uninstall
+	 * calls this once per site and removes the network options with
+	 * delete_network_burst_configuration().
 	 */
 	public function delete_all_burst_configuration(): void {
 		if ( ! current_user_can( 'activate_plugins' ) ) {
@@ -1394,17 +1450,13 @@ class Admin {
 			}
 		}
 
+		// Deactivate uptime monitoring in AWS before options and tokens are deleted.
+		if ( class_exists( '\Burst\Admin\Uptime\Uptime' ) ) {
+			( new \Burst\Admin\Uptime\Uptime() )->deactivate_in_aws( true );
+		}
+
 		// delete all burst options.
 		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'burst\_%'" );
-		if ( is_multisite() ) {
-			$wpdb->query( "DELETE FROM {$wpdb->sitemeta} WHERE meta_key LIKE 'burst\_%'" );
-			$sites = get_sites( [ 'fields' => 'ids' ] );
-			foreach ( $sites as $site_id ) {
-				switch_to_blog( $site_id );
-				$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'burst\_%'" );
-				restore_current_blog();
-			}
-		}
 
 		// get all burst transients.
 		$results = $wpdb->get_results(
@@ -1419,6 +1471,21 @@ class Admin {
 			$transient_name = substr( $value['name'], 11 );
 			delete_transient( $transient_name );
 		}
+	}
+
+	/**
+	 * Delete the Burst options stored for the whole network, such as the license.
+	 *
+	 * Only the network-wide uninstall runs this, so a site administrator cannot
+	 * remove settings that belong to the network.
+	 */
+	private function delete_network_burst_configuration(): void {
+		if ( ! is_multisite() || ! current_user_can( 'manage_network_plugins' ) ) {
+			return;
+		}
+
+		global $wpdb;
+		$wpdb->query( "DELETE FROM {$wpdb->sitemeta} WHERE meta_key LIKE 'burst\_%'" );
 	}
 
 	/**

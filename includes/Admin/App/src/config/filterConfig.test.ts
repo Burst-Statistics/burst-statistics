@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeFilterValue, splitFilterValues, isExcluding, resolveEntryFilters, isSalesFilterAvailable } from './filterConfig';
+import { normalizeFilterValue, splitFilterValues, isExcluding, resolveEntryFilters, isSalesFilterAvailable, formatFilterCondition } from './filterConfig';
 
 test( 'normalizeFilterValue keeps strings as they are', () => {
 	assert.strictEqual( normalizeFilterValue( 'desktop' ), 'desktop' );
@@ -81,4 +81,16 @@ test( 'the sales filter is never offered to shared-link viewers', () => {
 		}),
 		false
 	);
+});
+
+test( 'a filter condition is one sentence per operator', () => {
+	assert.strictEqual( formatFilterCondition( 'is', [ 'Tablet' ]), 'is Tablet' );
+	assert.strictEqual( formatFilterCondition( 'is-not', [ 'Tablet' ]), 'is not Tablet' );
+	assert.strictEqual( formatFilterCondition( 'is-any-of', [ '3 referrers' ]), 'is any of 3 referrers' );
+	assert.strictEqual( formatFilterCondition( 'is-not-any-of', [ '3 referrers' ]), 'is not one of 3 referrers' );
+});
+
+test( 'a filter condition with two values joins them with "or"', () => {
+	assert.strictEqual( formatFilterCondition( 'is', [ 'google.com', 'bing.com' ]), 'is google.com or bing.com' );
+	assert.strictEqual( formatFilterCondition( 'is-not', [ 'google.com', 'bing.com' ]), 'is not google.com or bing.com' );
 });

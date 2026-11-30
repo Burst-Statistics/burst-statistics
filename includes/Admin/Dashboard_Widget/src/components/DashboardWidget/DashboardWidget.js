@@ -1,6 +1,5 @@
-import {useEffect, useState} from '@wordpress/element';
+import {useState} from '@wordpress/element';
 import './DashboardWidget.scss';
-import {setLocaleData} from '@wordpress/i18n';
 import {
 	getAvailableRangesWithKeys
 } from '../../../../App/src/utils/formatting';
@@ -62,15 +61,6 @@ const GridItem = ({ className, title, controls, children, footer }) => {
 
 const DashboardWidget = () => {
 	const [ range, setRange ] = useState( getLocalStorage( 'widget_date_range', 'last-7-days' ) );
-	useEffect( () => {
-		burst_settings.json_translations.forEach( ( translationsString ) => {
-			let translations = JSON.parse( translationsString );
-			let localeData = translations.locale_data['burst-statistics'] ||
-				translations.locale_data.messages;
-			localeData[''].domain = 'burst-statistics';
-			setLocaleData( localeData, 'burst-statistics' );
-		});
-	}, []);
 
 	// This function would be triggered when the user selects a new range.
 	const handleRangeSelect = ( rangeKey ) => {

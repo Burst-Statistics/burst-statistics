@@ -28,12 +28,8 @@ function burst_cmplz_script( array $tags ): array {
 	$tags[] = [
 		'name'               => 'burst',
 		'category'           => 'statistics',
-		'urls'               => [
-			'assets/js/build/burst.js',
-			'assets/js/build/burst.min.js',
-			'assets/js/build/burst-essentials.js',
-			'assets/js/build/burst-essentials.min.js',
-		],
+		// The tracker is usually served as the combined file from uploads, not from the plugin build directory.
+		'urls'               => \Burst\burst_loader()->frontend->get_tracking_script_src_fragments(),
 		'enable_placeholder' => '0',
 		'enable_dependency'  => '0',
 	];

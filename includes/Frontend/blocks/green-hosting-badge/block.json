@@ -1,0 +1,12 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "burst/green-hosting-badge",
+	"title": "Green hosting badge",
+	"category": "widgets",
+	"description": "Shows the Green Web Foundation badge when this site's hosting is verified green. Shows nothing otherwise.",
+	"keywords": [ "sustainability", "green web", "hosting" ],
+	"textdomain": "burst-statistics",
+	"icon": "admin-site-alt3",
+	"editorScript": "burst-green-hosting-badge-block-editor"
+}

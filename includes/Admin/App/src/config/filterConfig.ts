@@ -474,6 +474,50 @@ export const FILTER_OPERATOR_LABELS: Record<FilterOperator, string> = {
 };
 
 /**
+ * Builds the operator and value line of a filter chip as one translatable
+ * sentence ("is Tablet", "is not google.com or bing.com"), so languages that
+ * reorder or drop the verb can translate the whole condition.
+ *
+ * @param operator - The chip's operator.
+ * @param values   - The display values: one value, two values, or one count label for 3+ values.
+ *
+ * @return The translated condition.
+ */
+export const formatFilterCondition = ( operator: FilterOperator, values: string[]): string => {
+	const isExcluded = operator.startsWith( 'is-not' );
+
+	// Two values read more naturally as "is A or B" than "is any of A or B".
+	if ( 2 === values.length ) {
+		const twoValueFormat = isExcluded ?
+
+			/* translators: 1: first filter value, 2: second filter value. */
+			__( 'is not %1$s or %2$s', 'burst-statistics' ) :
+
+			/* translators: 1: first filter value, 2: second filter value. */
+			__( 'is %1$s or %2$s', 'burst-statistics' );
+		return sprintf( twoValueFormat, values[0], values[1]);
+	}
+
+	// Built on each call, so the strings are translated when the chip renders.
+	const formats: Record<FilterOperator, string> = {
+
+		/* translators: %s: filter value, e.g. "Tablet". */
+		is: __( 'is %s', 'burst-statistics' ),
+
+		/* translators: %s: filter value, e.g. "Tablet". */
+		'is-not': __( 'is not %s', 'burst-statistics' ),
+
+		/* translators: %s: number of selected values, e.g. "3 referrers". */
+		'is-any-of': __( 'is any of %s', 'burst-statistics' ),
+
+		/* translators: %s: number of selected values, e.g. "3 referrers". */
+		'is-not-any-of': __( 'is not one of %s', 'burst-statistics' )
+	};
+
+	return sprintf( formats[ operator ] ?? formats.is, values[0]);
+};
+
+/**
  * Derives the explicit operator for a filter based on whether it excludes and
  * whether it currently has more than one selected value.
  *

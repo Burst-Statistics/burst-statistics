@@ -1,3 +1,5 @@
+// Must stay the first import: translations have to be registered before other modules run __() at load time.
+import './utils/loadChunkTranslations';
 import { Suspense, StrictMode } from 'react';
 import { createRoot, render } from '@wordpress/element';
 import {
@@ -181,9 +183,28 @@ const preloadRemainingRoutes = (): void => {
 	});
 };
 
+/**
+ * Ends the first load for the blocks' entrance (loading-transitions.css), so
+ * moving to another page swaps the content without a skeleton. Compares
+ * pathnames: search-only changes, such as filters, do not remount blocks.
+ */
+const watchForFirstPageChange = (): void => {
+	const unsubscribe = router.subscribe( 'onBeforeLoad', ({ fromLocation, toLocation }) => {
+		if ( fromLocation.pathname === toLocation.pathname ) {
+			return;
+		}
+		unsubscribe();
+		document.getElementById( 'burst-statistics' )?.classList.remove( 'burst-first-load' );
+	});
+};
+
+// Watching starts once the first load has resolved: until then, URL
+// canonicalisation and route redirects (#/reporting, share links) also
+// change the pathname.
 const unsubscribeFromFirstResolve = router.subscribe( 'onResolved', () => {
 	unsubscribeFromFirstResolve();
 	preloadRemainingRoutes();
+	watchForFirstPageChange();
 });
 
 const AppShell = () => {
@@ -203,6 +224,8 @@ const initApp = () => {
 	if ( ! container ) {
 		return;
 	}
+
+	container.classList.add( 'burst-first-load' );
 
 	// Create the app element
 	const app = (

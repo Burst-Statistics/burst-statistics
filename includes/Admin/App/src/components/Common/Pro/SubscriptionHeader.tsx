@@ -1,5 +1,5 @@
 import useLicenseData from '@/hooks/useLicenseData';
-import { __, sprintf } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import Icon from '@/utils/Icon';
 import { createInterpolateElement } from '@wordpress/element';
 
@@ -67,8 +67,12 @@ const SubscriptionHeader = () => {
 		//no subscription, and expiring within 2 weeks.
 		text = createInterpolateElement(
 			sprintf(
-				__(
+
+				/* translators: %d: number of days until the license expires. */
+				_n(
+					'Your license is <highlight>expiring in %d day.</highlight> Upgrade now to reactivate premium features.',
 					'Your license is <highlight>expiring in %d days.</highlight> Upgrade now to reactivate premium features.',
+					licenseExpirationRemainingDays,
 					'burst-statistics'
 				),
 				licenseExpirationRemainingDays

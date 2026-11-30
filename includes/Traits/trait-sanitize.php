@@ -100,6 +100,7 @@ trait Sanitize {
 			case 'integration_row':
 			case 'number':
 			case 'hidden':
+			case 'uptime_monitoring':
 				return (int) $value;
 			case 'checkbox_group':
 			case 'user_role_blocklist':
@@ -707,6 +708,7 @@ trait Sanitize {
 				'slack_webhook',
 				'email_list',
 				'alert_channels',
+				'uptime_monitoring',
 			]
 		);
 	}

@@ -76,7 +76,7 @@ class Traffic_Peak {
 	 *
 	 * @return int Highest hourly pageviews seen.
 	 */
-	private static function get_peak(): int {
+	public static function get_peak(): int {
 		return (int) Admin_Options::get( Admin_Option_Category::CORE, self::PEAK_OPTION_KEY, 0 );
 	}
 

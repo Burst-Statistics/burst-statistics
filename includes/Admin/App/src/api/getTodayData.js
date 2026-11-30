@@ -1,12 +1,16 @@
 import { getData } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/formatting';
 
+// fallow-ignore-next-line complexity
 const transformTodayData = ( response ) => {
 	for ( const key in response ) {
 		if ( Object.prototype.hasOwnProperty.call( response, key ) ) {
+			if ( 'uptime' === key ) {
+				continue;
+			}
 			if ( 'timeOnPage' === key ) {
 				response[key].value = formatTime( response[key].value );
-			} else {
+			} else if ( response[key] && 'value' in response[key]) {
 				response[key].value = formatNumber( response[key].value );
 			}
 		}

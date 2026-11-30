@@ -10,6 +10,7 @@ use Burst\Admin\Burst_Onboarding\Burst_Onboarding;
 use Burst\Admin\Reports\Reports;
 use Burst\Admin\Statistics\Filter_Registry;
 use Burst\Admin\Statistics\Goal_Statistics;
+use Burst\Admin\Statistics\Post_Visibility;
 use Burst\Admin\Statistics\Statistics_Query;
 use Burst\Admin\Tracking_Health;
 use Burst\Frontend\Endpoint;
@@ -43,6 +44,12 @@ class App {
 	public Menu $menu;
 	public Fields $fields;
 	private ?array $cached_datatable_configs = null;
+
+	/**
+	 * Seconds a list of filter options stays in the object cache, so new
+	 * values (a new campaign, browser or page) show up without a cache flush.
+	 */
+	private const FILTER_OPTIONS_CACHE_TTL = HOUR_IN_SECONDS;
 
 	/**
 	 * Reporting fields.
@@ -480,29 +487,88 @@ class App {
 	}
 
 	/**
-	 * Determine whether a fallback action belongs to the write/do_action scope.
+	 * Endpoints the AJAX fallback serves with one fixed handler, by the name
+	 * resolve_fallback_handler() returns for them.
+	 *
+	 * @var array<string, string>
 	 */
-	private function is_do_action_fallback_request( string $action ): bool {
-		if ( $action === '' ) {
-			return false;
+	private const FALLBACK_ENDPOINT_HANDLERS = [
+		'fields/get'             => 'fields_get',
+		'fields/set'             => 'fields_set',
+		'goals/get'              => 'goals_get',
+		'goals/add'              => 'goals_add',
+		'goals/add_predefined'   => 'goals_add_predefined',
+		'goals/upsert_for_block' => 'goals_upsert_for_block',
+		'goals/delete'           => 'goals_delete',
+		'goals/set'              => 'goals_set',
+		'posts'                  => 'posts',
+		'reports'                => 'reports',
+	];
+
+	/**
+	 * Fallback handlers that change data, and so belong to the do_action
+	 * AJAX action, which requires the manage capability.
+	 *
+	 * @var string[]
+	 */
+	private const FALLBACK_WRITE_HANDLERS = [ 'fields_set', 'goals_add', 'goals_add_predefined', 'goals_delete', 'goals_set', 'do_action' ];
+
+	/**
+	 * The Burst endpoint an AJAX fallback request asks for, relative to
+	 * burst/v1/ and without a query string, e.g. 'get_action/tasks'.
+	 *
+	 * The one place the fallback reads the requested path. Authorization, the
+	 * choice of handler and the action or data type all work on this value,
+	 * so they cannot disagree. It is everything after the first 'burst/v1/',
+	 * the same rule Share_Routing::get_current_rest_endpoint_path() applies
+	 * to the share-link tab check: whatever precedes it is dropped and never
+	 * selects a handler.
+	 *
+	 * @param string $path The rest_action parameter or the 'path' of the JSON body.
+	 * @return string The endpoint, or an empty string when the path names no Burst endpoint.
+	 */
+	private function resolve_fallback_endpoint( string $path ): string {
+		// The client glues its parameters on with '?', or with '&' on plain
+		// permalinks, and a POST sends that path as it is.
+		$path = substr( $path, 0, strcspn( $path, '?&' ) );
+		if ( ! preg_match( '#burst/v1/(.+)$#i', $path, $matches ) ) {
+			return '';
 		}
 
-		$do_action_fragments = [
-			'/fields/set',
-			'/goals/add',
-			'/goals/delete',
-			'/goals/set',
-			'/goals/add_predefined',
-			'/do_action/',
-		];
+		return trim( $matches[1], '/' );
+	}
 
-		foreach ( $do_action_fragments as $fragment ) {
-			if ( str_contains( $action, $fragment ) ) {
-				return true;
+	/**
+	 * The handler the AJAX fallback runs for an endpoint.
+	 *
+	 * Matched on the whole endpoint, or on its first segment for the routes
+	 * that take a name: never on a fragment somewhere in the path.
+	 *
+	 * @param string $endpoint Endpoint from resolve_fallback_endpoint().
+	 * @return string Handler name, or an empty string when the fallback does not serve the endpoint.
+	 */
+	private function resolve_fallback_handler( string $endpoint ): string {
+		if ( isset( self::FALLBACK_ENDPOINT_HANDLERS[ $endpoint ] ) ) {
+			return self::FALLBACK_ENDPOINT_HANDLERS[ $endpoint ];
+		}
+
+		foreach ( [ 'data', 'do_action', 'get_action' ] as $handler ) {
+			if ( str_starts_with( $endpoint, $handler . '/' ) ) {
+				return $handler;
 			}
 		}
 
-		return false;
+		return '';
+	}
+
+	/**
+	 * Determine whether a fallback endpoint belongs to the write/do_action scope.
+	 *
+	 * @param string $endpoint Endpoint from resolve_fallback_endpoint().
+	 * @return bool True when its handler changes data.
+	 */
+	private function is_do_action_fallback_request( string $endpoint ): bool {
+		return in_array( $this->resolve_fallback_handler( $endpoint ), self::FALLBACK_WRITE_HANDLERS, true );
 	}
 
 	/**
@@ -521,31 +587,23 @@ class App {
 	 * @return array{type: string, is_ecommerce: bool} Empty type when $action is not a /data/ endpoint.
 	 */
 	private function resolve_fallback_data_type( string $action ): array {
-		$action = (string) strtok( $action, '?' );
+		// Matched on the start of the endpoint, lowercased as WordPress matches
+		// routes, so a fragment further on never selects a type.
+		$endpoint = strtolower( $this->resolve_fallback_endpoint( $action ) );
+		$prefixes = [
+			'data/ecommerce/datatable/' => [ 'datatable-', true ],
+			'data/datatable/'           => [ 'datatable-', false ],
+			'data/ecommerce/'           => [ '', true ],
+			'data/'                     => [ '', false ],
+		];
 
-		if ( str_contains( $action, 'burst/v1/data/ecommerce/datatable/' ) ) {
-			return [
-				'type'         => 'datatable-' . str_replace( 'burst/v1/data/ecommerce/datatable/', '', $action ),
-				'is_ecommerce' => true,
-			];
-		}
-		if ( str_contains( $action, 'burst/v1/data/datatable/' ) ) {
-			return [
-				'type'         => 'datatable-' . str_replace( 'burst/v1/data/datatable/', '', $action ),
-				'is_ecommerce' => false,
-			];
-		}
-		if ( str_contains( $action, 'burst/v1/data/ecommerce/' ) ) {
-			return [
-				'type'         => strtolower( str_replace( 'burst/v1/data/ecommerce/', '', $action ) ),
-				'is_ecommerce' => true,
-			];
-		}
-		if ( str_contains( $action, 'burst/v1/data/' ) ) {
-			return [
-				'type'         => strtolower( str_replace( 'burst/v1/data/', '', $action ) ),
-				'is_ecommerce' => false,
-			];
+		foreach ( $prefixes as $prefix => [ $type_prefix, $is_ecommerce ] ) {
+			if ( str_starts_with( $endpoint, $prefix ) ) {
+				return [
+					'type'         => $type_prefix . substr( $endpoint, strlen( $prefix ) ),
+					'is_ecommerce' => $is_ecommerce,
+				];
+			}
 		}
 
 		return [
@@ -558,11 +616,10 @@ class App {
 	 * If the rest api is blocked, the code will try an admin ajax call as fall back.
 	 */
 	public function rest_api_fallback( string $context = '' ): void {
-		$response  = [];
-		$error     = false;
-		$action    = false;
-		$do_action = false;
-		$data      = [];
+		$response = [];
+		$error    = false;
+		$action   = false;
+		$data     = [];
 
 		if ( ! $this->user_can_view() ) {
 			$error = true;
@@ -596,15 +653,22 @@ class App {
 				$action = $req_path;
 			}
 			$data = isset( $request_data['data'] ) && is_array( $request_data['data'] ) ? $request_data['data'] : [];
+		}
 
-			if ( strpos( $action, 'burst/v1/do_action/' ) !== false ) {
-				$do_action = strtolower( str_replace( 'burst/v1/do_action/', '', $action ) );
-			}
+		// From here on only the resolved endpoint is used: the checks below, the
+		// handler and the action or data type are all derived from it. $action
+		// becomes its canonical form, without anything a caller put in front of
+		// 'burst/v1/' or behind a '?'.
+		$endpoint = $this->resolve_fallback_endpoint( (string) $action );
+		$handler  = $this->resolve_fallback_handler( $endpoint );
+		$action   = '' === $endpoint ? '' : 'burst/v1/' . $endpoint;
+		if ( '' === $handler ) {
+			$error = true;
 		}
 
 		// Enforce read/write split for fallback handlers.
 		if ( $context !== '' ) {
-			$is_do_action = $this->is_do_action_fallback_request( (string) $action );
+			$is_do_action = $this->is_do_action_fallback_request( $endpoint );
 
 			if ( ( $context === 'do_action' && ! $is_do_action ) || ( $context === 'get_action' && $is_do_action ) ) {
 				$this->send_ajax_fallback_forbidden_response();
@@ -613,14 +677,12 @@ class App {
 
 		// Authorize against the final action, after a JSON body path has overridden
 		// rest_action. This keeps shared-link tab checks aligned with dispatch.
-		$authorization_request = new \WP_REST_Request(
-			'GET',
-			'/' . ltrim( strtok( (string) $action, '?' ), '/' )
-		);
+		$authorization_request = new \WP_REST_Request( 'GET', '/' . $action );
 		if ( ! $this->user_can_view( $authorization_request ) ) {
 			$error = true;
 		}
-		if ( str_contains( (string) $action, 'burst/v1/data/ecommerce/' ) && ! $this->user_can_view_sales( $authorization_request ) ) {
+		$dispatch = $this->resolve_fallback_data_type( $action );
+		if ( $dispatch['is_ecommerce'] && ! $this->user_can_view_sales( $authorization_request ) ) {
 			$error = true;
 		}
 
@@ -678,7 +740,6 @@ class App {
 		// fallback. Deriving it from a separately-parsed rest_action is what let a
 		// share viewer authorize a granted endpoint (in the POST body 'path') while a
 		// non-granted endpoint (in rest_action) actually dispatched.
-		$dispatch = $this->resolve_fallback_data_type( (string) $action );
 		if ( '' !== $dispatch['type'] ) {
 			$request->set_param( 'type', $dispatch['type'] );
 			if ( $dispatch['is_ecommerce'] ) {
@@ -694,12 +755,12 @@ class App {
 		// same $action that selects the data, closing the auth/execution desync: a
 		// one-tab share viewer could otherwise name an allowed endpoint in
 		// rest_action and a non-granted endpoint in the POST path.
-		if ( is_string( $action ) && '' !== $action ) {
+		if ( '' !== $action ) {
 			$request->set_route( $action );
 
 			if ( ! $this->user_can_view( $request ) ) {
 				$error = true;
-			} elseif ( str_contains( $action, 'burst/v1/data/ecommerce/' ) && ! $this->user_can_view_sales( $request ) ) {
+			} elseif ( $dispatch['is_ecommerce'] && ! $this->user_can_view_sales( $request ) ) {
 				$error = true;
 			}
 		}
@@ -712,7 +773,7 @@ class App {
 		$pre_dispatch = null;
 		if ( ! $error ) {
 			$pre_dispatch_request = new \WP_REST_Request(
-				$this->is_do_action_fallback_request( (string) $action ) ? 'POST' : 'GET',
+				$this->is_do_action_fallback_request( $endpoint ) ? 'POST' : 'GET',
 				$authorization_request->get_route()
 			);
 			$pre_dispatch         = apply_filters( 'burst_ajax_fallback_pre_dispatch', null, rest_get_server(), $pre_dispatch_request );
@@ -721,36 +782,52 @@ class App {
 		if ( $pre_dispatch instanceof \WP_REST_Response ) {
 			$response = $pre_dispatch;
 		} elseif ( ! $error ) {
-			if ( str_contains( $action, '/fields/get' ) ) {
-				$response = $this->rest_api_fields_get( $request );
-			} elseif ( str_contains( $action, '/fields/set' ) ) {
-				$response = $this->rest_api_fields_set( $request, $data );
-			} elseif ( str_contains( $action, '/goals/get' ) ) {
-				$response = $this->rest_api_goals_get( $request );
-			} elseif ( str_contains( $action, '/goals/add' ) ) {
-				$response = $this->rest_api_goals_add( $request, $data );
-			} elseif ( str_contains( $action, '/goals/upsert_for_block' ) ) {
-				$response = $this->rest_api_goals_upsert_for_block( $request, $data );
-			} elseif ( str_contains( $action, '/goals/delete' ) ) {
-				$response = $this->rest_api_goals_delete( $request, $data );
-			} elseif ( str_contains( $action, '/goals/set' ) ) {
-				$response = $this->rest_api_goals_set( $request, $data );
-			} elseif ( str_contains( $action, '/posts/' ) ) {
-				$response = $this->get_posts( $request, $data );
-			} elseif ( str_contains( $action, '/data/' ) ) {
-				$response = $this->get_data( $request );
-			} elseif ( strpos( $action, '/reports' ) ) {
-				$reports  = new Reports();
-				$response = $reports->get_reports( $request );
-			} elseif ( $do_action ) {
-				$req = new \WP_REST_Request();
-				$req->set_param( 'action', $do_action );
-				$response = $this->do_action( $req, $data );
-			} elseif ( strpos( $action, 'burst/v1/get_action/' ) !== false ) {
-				$get_action = strtolower( str_replace( 'burst/v1/get_action/', '', $action ) );
-				$req        = new \WP_REST_Request();
-				$req->set_param( 'action', $get_action );
-				$response = $this->get_action( $req, $merged );
+			// The name of a do_action or get_action route: what follows the first segment.
+			$name = strtolower( substr( $endpoint, strlen( $handler ) + 1 ) );
+			switch ( $handler ) {
+				case 'fields_get':
+					$response = $this->rest_api_fields_get( $request );
+					break;
+				case 'fields_set':
+					$response = $this->rest_api_fields_set( $request, $data );
+					break;
+				case 'goals_get':
+					$response = $this->rest_api_goals_get( $request );
+					break;
+				case 'goals_add':
+					$response = $this->rest_api_goals_add( $request, $data );
+					break;
+				case 'goals_add_predefined':
+					$response = $this->rest_api_goals_add_predefined( $request, $data );
+					break;
+				case 'goals_upsert_for_block':
+					$response = $this->rest_api_goals_upsert_for_block( $request, $data );
+					break;
+				case 'goals_delete':
+					$response = $this->rest_api_goals_delete( $request, $data );
+					break;
+				case 'goals_set':
+					$response = $this->rest_api_goals_set( $request, $data );
+					break;
+				case 'posts':
+					$response = $this->get_posts( $request, $data );
+					break;
+				case 'data':
+					$response = $this->get_data( $request );
+					break;
+				case 'reports':
+					$response = ( new Reports() )->get_reports( $request );
+					break;
+				case 'do_action':
+					$req = new \WP_REST_Request();
+					$req->set_param( 'action', $name );
+					$response = $this->do_action( $req, $data );
+					break;
+				case 'get_action':
+					$req = new \WP_REST_Request();
+					$req->set_param( 'action', $name );
+					$response = $this->get_action( $req, $merged );
+					break;
 			}
 		}
 
@@ -769,9 +846,15 @@ class App {
 		}
 		?>
 		<style id="burst-skeleton-styles">
-			/* Hide notices in the Burst menu */
-			.toplevel_page_burst .notice, .toplevel_page_burst .error {
-				display: none;
+			/* Hide notices in the Burst menu from the first paint, with the same
+				selectors as .burst-statistics-wrapper in wrapper.css, which takes
+				over once the app has loaded. */
+			.toplevel_page_burst #wpbody-content :is(.error, .notice, .update-nag, .notice-info):not(.burst-review) {
+				display: none !important;
+			}
+
+			.toplevel_page_burst #wpbody-content .burst-review {
+				margin: var(--rsp-grid-gap);
 			}
 
 			/* Reset container-type and layout interference on WordPress admin parent wrappers */
@@ -790,187 +873,264 @@ class App {
 				--burst-skeleton-dark-page: oklch(0.184 0.015 144.76);
 				--burst-skeleton-dark-panel: oklch(0.234 0.0095 144.76);
 				--burst-skeleton-dark-pulse: oklch(0.34 0.0147 144.76);
+				--burst-skeleton-dark-border: oklch(0.3 0.012 144.76);
 			}
 
+			/* The rules below mirror the app's base styles (base/typography.css)
+				and Tailwind utilities, so the skeleton has the same geometry before
+				and after the app's CSS loads. The markup matches RootPendingSkeleton
+				and PendingSkeleton; keep all three in sync. Scoped to .burst-skeleton,
+				so they never match the app's DOM before this style is removed. */
 			#burst-statistics {
 				--burst-skeleton-panel: rgb(255 255 255);
 				--burst-skeleton-pulse: rgb(229 231 235);
+				--burst-skeleton-border: rgb(229 231 235);
+				container-type: inline-size;
+				box-sizing: border-box;
+				margin: 0 0 0 -1.25rem;
+				line-height: 1.5rem;
 			}
 
-			/* Background colors */
-			#burst-statistics .bg-white {
+			#burst-statistics *,
+			#burst-statistics *::before,
+			#burst-statistics *::after {
+				box-sizing: inherit;
+			}
+
+			@media (width < 768px) {
+				#burst-statistics {
+					margin-left: -9px;
+				}
+			}
+
+			#burst-statistics .burst-skeleton .bg-white {
 				background-color: var(--burst-skeleton-panel);
 			}
 
-			#burst-statistics .bg-gray-200 {
+			#burst-statistics .burst-skeleton .bg-gray-200 {
 				background-color: var(--burst-skeleton-pulse);
 			}
 
 			/* Layout */
-			#burst-statistics .mx-auto {
+			#burst-statistics .burst-skeleton .mx-auto {
 				margin-left: auto;
 				margin-right: auto;
 			}
 
-			#burst-statistics .flex {
+			#burst-statistics .burst-skeleton .flex {
 				display: flex;
 			}
 
-			#burst-statistics .grid {
+			#burst-statistics .burst-skeleton .grid {
 				display: grid;
 			}
 
-			#burst-statistics .grid-cols-12 {
+			#burst-statistics .burst-skeleton .grid-cols-12 {
 				grid-template-columns: repeat(12, minmax(0, 1fr));
 			}
 
-			#burst-statistics .grid-rows-5 {
-				grid-template-rows: repeat(5, minmax(0, 1fr));
+			#burst-statistics .burst-skeleton .col-span-12 {
+				grid-column: span 12 / span 12;
 			}
 
-			#burst-statistics .col-span-6 {
-				grid-column: span 6 / span 6;
-			}
-
-			#burst-statistics .col-span-3 {
-				grid-column: span 3 / span 3;
-			}
-
-			#burst-statistics .row-span-2 {
+			#burst-statistics .burst-skeleton .row-span-2 {
 				grid-row: span 2 / span 2;
 			}
 
-			#burst-statistics .items-center {
+			#burst-statistics .burst-skeleton .items-center {
 				align-items: center;
 			}
 
+			#burst-statistics .burst-skeleton .relative {
+				position: relative;
+			}
+
+			#burst-statistics .burst-skeleton .overflow-hidden {
+				overflow: hidden;
+			}
+
 			/* Spacing */
-			#burst-statistics .gap-5 {
+			#burst-statistics .burst-skeleton .gap-3 {
+				gap: 0.75rem;
+			}
+
+			#burst-statistics .burst-skeleton .gap-5 {
 				gap: 1.25rem;
 			}
 
-			#burst-statistics .px-5 {
+			#burst-statistics .burst-skeleton .p-3 {
+				padding: 0.75rem;
+			}
+
+			#burst-statistics .burst-skeleton .p-5 {
+				padding: 1.25rem;
+			}
+
+			#burst-statistics .burst-skeleton .px-3 {
+				padding-left: 0.75rem;
+				padding-right: 0.75rem;
+			}
+
+			#burst-statistics .burst-skeleton .px-5 {
 				padding-left: 1.25rem;
 				padding-right: 1.25rem;
 			}
 
-			#burst-statistics .py-2 {
+			#burst-statistics .burst-skeleton .py-2 {
 				padding-top: 0.5rem;
 				padding-bottom: 0.5rem;
 			}
 
-			#burst-statistics .py-6 {
-				padding-top: 1.5rem;
-				padding-bottom: 1.5rem;
+			#burst-statistics .burst-skeleton .py-5 {
+				padding-top: 1.25rem;
+				padding-bottom: 1.25rem;
 			}
 
-			#burst-statistics .p-5 {
-				padding: 1.25rem;
-			}
-
-			#burst-statistics .m-5 {
-				margin: 1.25rem;
-			}
-
-			#burst-statistics .mb-5 {
+			#burst-statistics .burst-skeleton .mb-5 {
 				margin-bottom: 1.25rem;
 			}
 
-			#burst-statistics .ml-2 {
-				margin-left: 0.5rem;
-			}
-
 			/* Sizing */
-			#burst-statistics .h-6 {
+			#burst-statistics .burst-skeleton .h-6 {
 				height: 1.5rem;
 			}
 
-			#burst-statistics .h-11 {
-				height: 2.75rem;
+			#burst-statistics .burst-skeleton .h-\[372px\] {
+				height: 372px;
 			}
 
-			#burst-statistics .w-auto {
-				width: auto;
+			#burst-statistics .burst-skeleton .h-\[418px\] {
+				height: 418px;
 			}
 
-			#burst-statistics .w-1\/2 {
-				width: 50%;
+			@media (width >= 48rem) {
+				#burst-statistics .burst-skeleton .md\:h-\[380px\] {
+					height: 380px;
+				}
+
+				#burst-statistics .burst-skeleton .md\:h-\[426px\] {
+					height: 426px;
+				}
 			}
 
-			#burst-statistics .w-4\/5 {
-				width: 80%;
+			#burst-statistics .burst-skeleton .min-h-16 {
+				min-height: 4rem;
 			}
 
-			#burst-statistics .w-5\/6 {
-				width: 83.333333%;
-			}
-
-			#burst-statistics .w-full {
-				width: 100%;
-			}
-
-			#burst-statistics .min-h-full {
+			#burst-statistics .burst-skeleton .min-h-full {
 				min-height: 100%;
 			}
 
-			#burst-statistics .max-w-(--breakpoint-2xl) {
+			#burst-statistics .burst-skeleton .w-32 {
+				width: 8rem;
+			}
+
+			#burst-statistics .burst-skeleton .w-1\/2 {
+				width: 50%;
+			}
+
+			#burst-statistics .burst-skeleton .w-4\/5 {
+				width: 80%;
+			}
+
+			#burst-statistics .burst-skeleton .w-5\/6 {
+				width: 83.333333%;
+			}
+
+			#burst-statistics .burst-skeleton .w-full {
+				width: 100%;
+			}
+
+			#burst-statistics .burst-skeleton .max-w-\(--breakpoint-2xl\) {
 				max-width: 1600px;
 			}
 
-			/* Effects */
-			#burst-statistics .shadow-md {
-				box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+			/* Typography: sets the height of the menu link placeholder. */
+			#burst-statistics .burst-skeleton .text-md {
+				font-size: 0.875rem;
+				line-height: 1.375rem;
 			}
 
-			#burst-statistics .rounded-md {
+			/* Effects */
+			#burst-statistics .burst-skeleton .shadow-xs {
+				box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+			}
+
+			#burst-statistics .burst-skeleton .shadow-sm {
+				box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+			}
+
+			#burst-statistics .burst-skeleton .rounded-md {
 				border-radius: 0.375rem;
 			}
 
-			#burst-statistics .rounded-xl {
+			#burst-statistics .burst-skeleton .rounded-xl {
 				border-radius: 0.75rem;
 			}
 
-			#burst-statistics .animate-pulse {
+			#burst-statistics .burst-skeleton .animate-pulse {
 				animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 			}
 
 			@keyframes pulse {
-				0%, 100% {
-					opacity: 1;
-				}
 				50% {
 					opacity: .5;
 				}
 			}
 
-			#burst-statistics .blur-sm {
-				filter: blur(4px);
-			}
-
 			/* Borders */
-			#burst-statistics .border-b-4 {
-				border-bottom-width: 4px;
+			#burst-statistics .burst-skeleton .border {
+				border: 1px solid var(--burst-skeleton-border);
 			}
 
-			#burst-statistics .border-transparent {
-				border-color: transparent;
+			#burst-statistics .burst-skeleton .border-y-4 {
+				border-top: 4px solid transparent;
+				border-bottom: 4px solid transparent;
 			}
 
-			#burst-statistics .overflow-x-hidden {
-				overflow-x: hidden;
-			}
-
-			@container (max-width: 639.98px) {
-				#burst-statistics .\@max-sm\:w-32 {
-					width: 8rem;
+			/* Container queries, at the breakpoints set in tailwind.css. */
+			@container (width < 1024px) {
+				#burst-statistics .burst-skeleton .\@max-lg\:hidden {
+					display: none;
 				}
 
-				#burst-statistics .\@max-sm\:col-span-12 {
-					grid-column: span 12 / span 12;
+				#burst-statistics .burst-skeleton .\@max-lg\:px-4 {
+					padding-left: 1rem;
+					padding-right: 1rem;
+				}
+			}
+
+			@container (width >= 1024px) {
+				#burst-statistics .burst-skeleton .\@lg\:col-span-6 {
+					grid-column: span 6 / span 6;
 				}
 
-				#burst-statistics .\@max-sm\:row-span-1 {
-					grid-row: span 1 / span 1;
+				#burst-statistics .burst-skeleton .\@lg\:h-\[426px\] {
+					height: 426px;
+				}
+
+				#burst-statistics .burst-skeleton .\@lg\:gap-5 {
+					gap: 1.25rem;
+				}
+
+				#burst-statistics .burst-skeleton .\@lg\:px-10 {
+					padding-left: 2.5rem;
+					padding-right: 2.5rem;
+				}
+
+				#burst-statistics .burst-skeleton .\@lg\:py-5 {
+					padding-top: 1.25rem;
+					padding-bottom: 1.25rem;
+				}
+			}
+
+			@container (width >= 1280px) {
+				#burst-statistics .burst-skeleton .\@xl\:col-span-6 {
+					grid-column: span 6 / span 6;
+				}
+
+				#burst-statistics .burst-skeleton .\@xl\:col-span-3 {
+					grid-column: span 3 / span 3;
 				}
 			}
 
@@ -981,6 +1141,7 @@ class App {
 			#burst-statistics.dark {
 				--burst-skeleton-panel: var(--burst-skeleton-dark-panel);
 				--burst-skeleton-pulse: var(--burst-skeleton-dark-pulse);
+				--burst-skeleton-border: var(--burst-skeleton-dark-border);
 				background-color: var(--burst-skeleton-dark-page);
 			}
 
@@ -998,6 +1159,7 @@ class App {
 				#burst-statistics:not(.light) {
 					--burst-skeleton-panel: var(--burst-skeleton-dark-panel);
 					--burst-skeleton-pulse: var(--burst-skeleton-dark-pulse);
+					--burst-skeleton-border: var(--burst-skeleton-dark-border);
 					background-color: var(--burst-skeleton-dark-page);
 				}
 			}
@@ -1028,56 +1190,34 @@ class App {
 					}
 				})();
 			</script>
-			<div class="bg-white">
-				<div class="mx-auto flex max-w-(--breakpoint-2xl) items-center gap-5 px-5">
-					<div class="max-xxs:w-16 max-xxs:h-auto shrink-0">
-						<img width="100" src="<?php echo esc_url_raw( BURST_URL ) . 'assets/img/burst-logo.svg'; ?>" alt="Logo Burst" class="h-11 w-auto px-0 py-2">
-					</div>
-					<div class="flex items-center blur-sm animate-pulse overflow-x-hidden">
-						<div class="py-6 px-5 border-b-4 border-transparent"><?php esc_html_e( 'Dashboard', 'burst-statistics' ); ?></div>
-						<div class="py-6 px-5 border-b-4 border-transparent ml-2"><?php esc_html_e( 'Statistics', 'burst-statistics' ); ?></div>
-						<div class="py-6 px-5 border-b-4 border-transparent ml-2"><?php esc_html_e( 'Settings', 'burst-statistics' ); ?></div>
+			<div class="burst-skeleton">
+				<div class="bg-white shadow-sm">
+					<div class="mx-auto flex max-w-(--breakpoint-2xl) items-center gap-5 px-3 @lg:px-10 @max-lg:px-4 min-h-16">
+						<div class="h-6 w-32 bg-gray-200 rounded-md animate-pulse"></div>
+						<div class="@max-lg:hidden py-5 border-y-4 text-md" aria-hidden="true">&nbsp;</div>
 					</div>
 				</div>
-			</div>
-
-			<!-- Content Grid -->
-			<div class="mx-auto flex max-w-(--breakpoint-2xl)">
-				<div class="m-5 grid min-h-full w-full grid-cols-12 grid-rows-5 gap-5">
-					<!-- Left Block -->
-					<div class="col-span-6 row-span-2 bg-white shadow-md rounded-xl p-5 @max-sm:col-span-12 @max-sm:row-span-1">
-						<div class="h-6 w-1/2 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-					</div>
-
-					<!-- Middle Block -->
-					<div class="col-span-3 row-span-2 bg-white shadow-md rounded-xl p-5 @max-sm:col-span-12 @max-sm:row-span-1">
-						<div class="h-6 w-1/2 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-					</div>
-
-					<!-- Right Block -->
-					<div class="col-span-3 row-span-2 bg-white shadow-md rounded-xl p-5 @max-sm:col-span-12 @max-sm:row-span-1">
-						<div class="h-6 w-1/2 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
-						<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+				<div class="mx-auto flex max-w-(--breakpoint-2xl)">
+					<div class="p-3 grid min-h-full w-full grid-cols-12 gap-3 @lg:py-5 @lg:px-10 @lg:gap-5 relative">
+					<?php
+					$skeleton_blocks = [
+						'h-[418px] md:h-[426px] @xl:col-span-6',
+						'h-[372px] md:h-[380px] @lg:h-[426px] @lg:col-span-6 @xl:col-span-3',
+						'h-[418px] md:h-[426px] @lg:col-span-6 @xl:col-span-3',
+					];
+					foreach ( $skeleton_blocks as $skeleton_block ) :
+						?>
+						<div class="<?php echo esc_attr( $skeleton_block ); ?> row-span-2 col-span-12 overflow-hidden rounded-xl border bg-white p-5 shadow-xs">
+							<div class="h-6 w-1/2 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+							<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+							<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+							<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+							<div class="h-6 w-4/5 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+							<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+							<div class="h-6 w-full px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+							<div class="h-6 w-5/6 px-5 py-2 bg-gray-200 rounded-md mb-5 animate-pulse"></div>
+						</div>
+					<?php endforeach; ?>
 					</div>
 				</div>
 			</div>
@@ -1353,6 +1493,29 @@ class App {
 	}
 
 	/**
+	 * The action a do_action or get_action request runs.
+	 *
+	 * Taken from the route that WordPress matched, because that is the value
+	 * the permission callback and the share-link tab check authorize. In
+	 * WP_REST_Request, query and body parameters take precedence over route
+	 * parameters, so get_param( 'action' ) on get_action/license_notices?action=get_archives
+	 * returns get_archives: an action the request was never authorized for.
+	 * Requests that Burst builds itself (the AJAX fallback, internal calls)
+	 * match no route and carry the action as a plain parameter.
+	 *
+	 * @param \WP_REST_Request $request The REST request.
+	 * @return string The raw, unsanitized action.
+	 */
+	public function get_requested_action( \WP_REST_Request $request ): string {
+		$url_params = $request->get_url_params();
+		if ( isset( $url_params['action'] ) ) {
+			return (string) $url_params['action'];
+		}
+
+		return (string) $request->get_param( 'action' );
+	}
+
+	/**
 	 * Perform a specific action based on the provided request.
 	 *
 	 * @param \WP_REST_Request $request //The REST API request object.
@@ -1370,7 +1533,7 @@ class App {
 			);
 		}
 
-		$action = sanitize_title( $request->get_param( 'action' ) );
+		$action = sanitize_title( $this->get_requested_action( $request ) );
 		$data   = empty( $ajax_data ) ? $request->get_params() : $ajax_data;
 		$nonce  = $data['nonce'];
 		if ( ! $this->verify_nonce( $nonce, 'burst_nonce' ) ) {
@@ -1380,6 +1543,11 @@ class App {
 					'message' => $this->nonce_expired_feedback,
 				]
 			);
+		}
+
+		// No handler runs for an action that is not registered with a capability.
+		if ( ! $this->user_can_run_action( 'do_action', $action, $request ) ) {
+			return $this->create_rest_response( [] );
 		}
 
 		$data = $data['action_data'];
@@ -1400,6 +1568,12 @@ class App {
 				$task      = burst_loader()->admin->tasks->get_task_by_id( $task_id );
 				$option_id = sanitize_text_field( $task['fix'] );
 				$task_id   = sanitize_text_field( $task['id'] );
+				// A retry reports its own outcome: the handler removes the task when
+				// the retry succeeds, and a failed retry keeps the task visible.
+				if ( str_starts_with( $option_id, 'burst_retry_' ) ) {
+					do_action( 'burst_retry_task', $task_id );
+					break;
+				}
 				// should start with burst_ .
 				if ( str_starts_with( $option_id, 'burst_option_' ) ) {
 					$burst_option_id = str_replace( 'burst_option_', '', $option_id );
@@ -1471,7 +1645,7 @@ class App {
 			);
 		}
 
-		$action = sanitize_title( $request->get_param( 'action' ) );
+		$action = sanitize_title( $this->get_requested_action( $request ) );
 		$data   = empty( $ajax_data ) ? $request->get_params() : $ajax_data;
 		$nonce  = $data['nonce'] ?? '';
 
@@ -1482,6 +1656,13 @@ class App {
 					'message' => $this->nonce_expired_feedback,
 				]
 			);
+		}
+
+		// No handler runs for an action that is not registered with a capability,
+		// or for a user who lacks it. The response is the same empty result a
+		// handler gives for an action it does not know.
+		if ( ! $this->user_can_run_action( 'get_action', $action, $request ) ) {
+			return $this->create_rest_response( [] );
 		}
 
 		if ( empty( $ajax_data ) ) {
@@ -1519,7 +1700,7 @@ class App {
 				break;
 			default:
 				$data = is_array( $data ) ? $data : [];
-				$data = apply_filters( 'burst_get_action', [], $action, $data );
+				$data = apply_filters( 'burst_get_action', [], $action, $data, $request );
 		}
 
 		// Discard any captured stray output; only the JSON response is returned.
@@ -1569,6 +1750,12 @@ class App {
 		}
 
 		$where = $where_queries[ $data_type ] ?? '';
+		// The page options follow the same visibility rule as the page lists.
+		$visibility     = Post_Visibility::create();
+		$visibility_sql = 'pages' === $data_type ? $visibility->get_sql( 'page_id' ) : '';
+		if ( '' !== $visibility_sql ) {
+			$where .= ( '' === $where ? 'WHERE ' : 'AND ' ) . $visibility_sql . ' ';
+		}
 		// Define data type queries.
 		$queries = [
 			'devices'           => "SELECT MIN(ID) as ID, name FROM {$wpdb->prefix}burst_devices GROUP BY name ORDER BY name ASC",
@@ -1627,17 +1814,32 @@ class App {
 				array_values( $raw_data )
 			);
 		} else {
-			$cache_key   = $data_type;
-			$cache_group = 'burst';
-			$raw_data    = wp_cache_get( $cache_key, $cache_group );
+			// The cache key is the data type only, so only a list every reader
+			// gets the same is cached. A restricted list is not: a post can turn
+			// private within the cache lifetime. A searched list is not either:
+			// the search is part of the query, and a result cached under the
+			// type would be served to every later request, searched or not.
+			$is_searched  = isset( $where_queries[ $data_type ] );
+			$is_cacheable = ! $is_searched && ( 'pages' !== $data_type || ! $visibility->is_restricted() );
+			$cache_key    = $data_type;
+			$cache_group  = 'burst';
+			$raw_data     = $is_cacheable ? wp_cache_get( $cache_key, $cache_group ) : false;
 
 			if ( false === $raw_data ) {
 				// Cache miss - get from database.
                 // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $queries are predefined and safe.
 				$raw_data = $wpdb->get_results( $queries[ $data_type ], ARRAY_A );
 
-				// Store in cache.
-				wp_cache_set( $cache_key, $raw_data, $cache_group );
+				// Store in cache, unless the query failed: its empty result
+				// would hide every option for the whole cache lifetime.
+				if ( $is_cacheable && '' === $wpdb->last_error ) {
+					wp_cache_set( $cache_key, $raw_data, $cache_group, self::FILTER_OPTIONS_CACHE_TTL );
+				}
+			}
+			// While the dictionary is not ready the options come from the hits,
+			// which hold 404 paths without a post id: check those on the rows.
+			if ( 'pages' === $data_type ) {
+				$raw_data = $visibility->filter_rows( (array) $raw_data, 'name' );
 			}
 			$raw_data = array_filter(
 				$raw_data,
@@ -2035,6 +2237,142 @@ class App {
 	}
 
 	/**
+	 * Get the capability each action and data type needs.
+	 *
+	 * The single source of truth for the catch-all routes do_action/{action},
+	 * get_action/{action} and data/{type}. The dispatchers look the requested
+	 * name up here before any handler runs: a name that is not listed, or a
+	 * user without the capability, gets an empty response and no handler is
+	 * called. A handler may still check more (a network capability, a share
+	 * link permission), never less. Names are listed as the dispatcher compares
+	 * them, after sanitize_title(). Pro adds its entries through the
+	 * burst_action_capabilities filter. Datatables are not listed here: they
+	 * declare their capability in get_datatable_config().
+	 *
+	 * @return array{do_action: array<string, string>, get_action: array<string, string>, data: array<string, string>} Capability per name, per route kind.
+	 */
+	public function get_action_capabilities(): array {
+		$capabilities = [
+			'do_action'  => [
+				'plugin_actions'         => 'manage_burst_statistics',
+				'fix_task'               => 'manage_burst_statistics',
+				'dismiss_task'           => 'manage_burst_statistics',
+				'save_pinned_filters'    => 'manage_burst_statistics',
+				'reset'                  => 'manage_burst_statistics',
+				'gsc_connect'            => 'manage_burst_statistics',
+				'gsc_cancel'             => 'manage_burst_statistics',
+				'gsc_disconnect'         => 'manage_burst_statistics',
+				'chat'                   => 'manage_burst_statistics',
+				'chat_status'            => 'manage_burst_statistics',
+				'chat_models'            => 'manage_burst_statistics',
+				'check_green_hosting'    => 'manage_burst_statistics',
+				'tour_progress'          => 'manage_burst_statistics',
+				'tour_complete_feature'  => 'manage_burst_statistics',
+				'tour_dismiss'           => 'manage_burst_statistics',
+				'tour_reset'             => 'manage_burst_statistics',
+				'tour_resume'            => 'manage_burst_statistics',
+				'tour_start'             => 'manage_burst_statistics',
+				'export_start'           => 'manage_burst_statistics',
+				'export_chunk'           => 'manage_burst_statistics',
+				'export_pause'           => 'manage_burst_statistics',
+				'export_cancel'          => 'manage_burst_statistics',
+				'export_save_schedule'   => 'manage_burst_statistics',
+				'export_delete'          => 'manage_burst_statistics',
+				'start_import'           => 'manage_burst_statistics',
+				'import_chunk'           => 'manage_burst_statistics',
+				'cancel_import'          => 'manage_burst_statistics',
+				'rollback_import'        => 'manage_burst_statistics',
+				'clear_import_history'   => 'manage_burst_statistics',
+				'report-create'          => 'manage_burst_statistics',
+				'report-delete'          => 'manage_burst_statistics',
+				'report-update'          => 'manage_burst_statistics',
+				'report-send-report-now' => 'manage_burst_statistics',
+				'report-preview'         => 'manage_burst_statistics',
+				'get_share_token'        => 'manage_burst_statistics',
+				'revoke_share_link'      => 'manage_burst_statistics',
+				'list_share_links'       => 'manage_burst_statistics',
+			],
+			'get_action' => [
+				'tasks'                 => 'view_burst_statistics',
+				'tracking'              => 'view_burst_statistics',
+				'get_article_data'      => 'view_burst_statistics',
+				'get_filter_options'    => 'view_burst_statistics',
+				'otherpluginsdata'      => 'view_burst_statistics',
+				'get_gsc_status'        => 'view_burst_statistics',
+				'story-report-data'     => 'view_burst_statistics',
+				'tour_steps'            => 'manage_burst_statistics',
+				'export_status'         => 'manage_burst_statistics',
+				'import_progress'       => 'manage_burst_statistics',
+				'import_sources_status' => 'manage_burst_statistics',
+				'import_history'        => 'manage_burst_statistics',
+			],
+			'data'       => [
+				'live-visitors'            => 'view_burst_statistics',
+				'live-traffic'             => 'view_burst_statistics',
+				'today'                    => 'view_burst_statistics',
+				'goals'                    => 'view_burst_statistics',
+				'goals_overview'           => 'view_burst_statistics',
+				'live-goals'               => 'view_burst_statistics',
+				'insights'                 => 'view_burst_statistics',
+				'compare'                  => 'view_burst_statistics',
+				'devicestitleandvalue'     => 'view_burst_statistics',
+				'devicessubtitle'          => 'view_burst_statistics',
+				'geo'                      => 'view_burst_statistics',
+				'search_terms'             => 'view_burst_statistics',
+				'search_term_suggestions'  => 'view_burst_statistics',
+				'reading_engagement'       => 'view_burst_statistics',
+				'page_weight'              => 'view_burst_statistics',
+				'not_found_pages'          => 'view_burst_statistics',
+				'not_found_page_referrers' => 'view_burst_statistics',
+			],
+		];
+
+		/**
+		 * Filter the capability each action and data type needs.
+		 *
+		 * An action or data type that is not listed here is never dispatched,
+		 * so a handler on burst_do_action, burst_get_action or burst_get_data
+		 * registers its names here as well.
+		 *
+		 * @param array<string, array<string, string>> $capabilities Capability per name, keyed by do_action, get_action and data.
+		 */
+		return (array) apply_filters( 'burst_action_capabilities', $capabilities );
+	}
+
+	/**
+	 * Whether the current user may run an action or read a data type.
+	 *
+	 * Fails closed: a name without an entry, or with a capability Burst does
+	 * not know, is refused. A refused name that has no entry at all is reported
+	 * with _doing_it_wrong(), so a handler that was added without a registry
+	 * entry shows up in the debug log and fails the tests that call it,
+	 * instead of only returning an empty response.
+	 *
+	 * @param string                $kind    Route kind: do_action, get_action or data.
+	 * @param string                $name    Action name or data type, as dispatched.
+	 * @param \WP_REST_Request|null $request The dispatched request, so a share link is checked against its own route.
+	 * @return bool True when a handler may run.
+	 */
+	public function user_can_run_action( string $kind, string $name, ?\WP_REST_Request $request = null ): bool {
+		$capability = $this->get_action_capabilities()[ $kind ][ $name ] ?? '';
+		if ( '' === $capability ) {
+			_doing_it_wrong( __METHOD__, esc_html( "The $kind name $name is not registered through burst_action_capabilities, so it is not dispatched." ), '3.7.6' );
+			return false;
+		}
+
+		// The AJAX fallback dispatches with a request it built itself, without a
+		// route: a share link is then checked against the current request instead.
+		$request = null !== $request && '' !== $request->get_route() ? $request : null;
+
+		return match ( $capability ) {
+			'manage_burst_statistics'     => $this->user_can_manage(),
+			'view_sales_burst_statistics' => $this->user_can_view_sales( $request ),
+			'view_burst_statistics'       => $this->user_can_view( $request ),
+			default                       => false,
+		};
+	}
+
+	/**
 	 * Get datatable configuration (metrics and capability requirements).
 	 * Single source of truth for all datatable access control and metrics.
 	 *
@@ -2161,7 +2499,25 @@ class App {
 			);
 		}
 
+		// Datatables declare their capability in get_datatable_config(). Every
+		// other data type needs an entry in get_action_capabilities(): without it,
+		// or without the capability, no handler runs.
+		if ( ! str_starts_with( $type, 'datatable-' ) && ! $this->user_can_run_action( 'data', $type, $request ) ) {
+			return $this->create_rest_response( [] );
+		}
+
 		$args = apply_filters( 'burst_get_data_request_args', $this->normalize_values( $request, $type ), $type, $request );
+
+		// Every data type accepts metrics[], not only the datatables: Pro strips
+		// sales metrics here for users who may not view sales (e.g. data/insights).
+		// Free registers no sales metrics, so this is a no-op there.
+		if ( isset( $args['metrics'] ) && is_array( $args['metrics'] ) ) {
+			$args['metrics'] = apply_filters( 'burst_datatable_metrics', $args['metrics'], $request );
+			// Nothing left: fall back to the data type's own default metrics.
+			if ( empty( $args['metrics'] ) ) {
+				unset( $args['metrics'] );
+			}
+		}
 
 		// Handle per-datatable endpoints and enforce metric allow-lists for all users.
 		if ( str_starts_with( $type, 'datatable-' ) ) {
@@ -2238,6 +2594,7 @@ class App {
 				break;
 			case 'today':
 				$data = burst_loader()->admin->statistics->get_today_data( $args );
+				$data = apply_filters( 'burst_today_data', $data );
 				break;
 			case 'goals':
 				$goal_statistics = new Goal_Statistics();
@@ -3253,8 +3610,12 @@ class App {
 	// $value and $prev_value are mixed types, only supported as of php 8.
 	// phpcs:ignore
 	public function update_for_multisite( string $name, $value, $prev_value, string $type ): void {
-		if ( $name === 'track_network_wide' ) {
-			update_site_option( 'burst_track_network_wide', (bool) $value );
+		// The site option redirects the tracking of every subsite, so only a
+		// network admin may write it, whoever reaches this save hook.
+		if ( 'track_network_wide' !== $name || ! $this->user_can_manage_network() ) {
+			return;
 		}
+
+		update_site_option( 'burst_track_network_wide', (bool) $value );
 	}
 }

@@ -1,0 +1,12 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 1,
+	"name": "burst/pageviews-block",
+	"title": "Pageviews Counter",
+	"category": "widgets",
+	"description": "Shows how many times the current page has been viewed.",
+	"keywords": [ "statistics", "views", "counter" ],
+	"textdomain": "burst-statistics",
+	"icon": "analytics",
+	"editorScript": "burst-pageviews-block-editor"
+}

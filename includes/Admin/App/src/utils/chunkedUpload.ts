@@ -40,24 +40,26 @@ interface ApiErrorResponse {
  * The route is appended to the site's REST url, which holds the subfolder and,
  * on plain permalinks, the rest_route query argument.
  *
- * @param route Route below burst/v1/import/upload/.
+ * @param scope Upload scope: the route segment before /upload/, such as 'import'.
+ * @param route Route below burst/v1/{scope}/upload/.
  * @param body Request body.
- * @param fallbackError Message when the response names no error of its own.
+ * @param fallbackError Message when the response names no error of its own, and for a server error (5xx) without one.
  * @param headers Extra request headers.
  * @return Promise resolving to the parsed response.
  * @throws Error when the request fails or the response is not JSON, such as an HTML page from a wrong url.
  */
 // fallow-ignore-next-line complexity
 const postToUploadRoute = async <T>(
+	scope: string,
 	route: string,
 	body: BodyInit,
 	fallbackError: string,
 	headers: Record<string, string> = {}
 ): Promise<T> => {
 
-	// A browser request to the site's own REST url, and route is a literal from this file, so this is not SSRF.
+	// A browser request to the site's own REST url, and scope and route are literals from the calling code, so this is not SSRF.
 	// nosemgrep
-	const response = await fetch( `${ siteUrl() }burst/v1/import/upload/${ route }`, {
+	const response = await fetch( `${ siteUrl() }burst/v1/${ scope }/upload/${ route }`, {
 		method: 'POST',
 		headers: {
 			'X-WP-Nonce': burst_settings?.nonce || '',
@@ -67,6 +69,13 @@ const postToUploadRoute = async <T>(
 	});
 	const data: ( T & ApiErrorResponse ) | null = await response.json().catch( () => null );
 
+	// A server error without an error of our own routes is a PHP fatal, such as a time limit:
+	// WordPress then answers with its generic "critical error" HTML as the message. The caller's
+	// message says what to do instead.
+	if ( 500 <= response.status && ! data?.error ) {
+		throw new Error( fallbackError );
+	}
+
 	if ( ! response.ok || null === data ) {
 		throw new Error( data?.message || data?.error || fallbackError );
 	}
@@ -75,16 +84,20 @@ const postToUploadRoute = async <T>(
 };
 
 /**
- * Uploads large analytics export files in 2MB slices to bypass server upload limits.
+ * Upload a file in 2MB slices to an upload scope, so server upload limits do not apply.
  *
+ * @param scope Upload scope: the route segment before /upload/, such as 'ai-crawler'.
  * @param file File object selected from file input or dropzone.
  * @param onProgress Callback invoked as each chunk completes.
- * @return Promise resolving to finalized file path on server.
+ * @param finalizeError Message when finalizing fails without an error of its own, such as a server timeout.
+ * @return Promise resolving to the finalize route's response.
  */
-export const uploadFileInChunks = async(
+export const uploadChunksTo = async <T>(
+	scope: string,
 	file: File,
-	onProgress?: ( progress: ChunkedUploadProgress ) => void
-): Promise<ChunkedUploadResult> => {
+	onProgress?: ( progress: ChunkedUploadProgress ) => void,
+	finalizeError?: string
+): Promise<T> => {
 	const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB per slice
 	const totalChunks = Math.max( 1, Math.ceil( file.size / CHUNK_SIZE ) );
 	const cleanFilename = file.name.replace( /[^a-zA-Z0-9._-]/g, '_' );
@@ -92,6 +105,7 @@ export const uploadFileInChunks = async(
 
 	// 1. Initialize upload session
 	const initData = await postToUploadRoute<UploadInitResponse>(
+		scope,
 		'init',
 		JSON.stringify({
 			filename: cleanFilename,
@@ -115,6 +129,7 @@ export const uploadFileInChunks = async(
 		formData.append( 'file', chunkBlob, `chunk_${ i }.part` );
 
 		await postToUploadRoute(
+			scope,
 			'chunk',
 			formData,
 			sprintf(
@@ -138,14 +153,29 @@ export const uploadFileInChunks = async(
 	}
 
 	// 3. Finalize upload session
-	const finalizeData = await postToUploadRoute<UploadFinalizeResponse>(
+	return postToUploadRoute<T>(
+		scope,
 		'finalize',
 		JSON.stringify({
 			upload_id: uploadId
 		}),
-		__( 'Failed to finalize uploaded file.', 'burst-statistics' ),
+		finalizeError ?? __( 'Failed to finalize uploaded file.', 'burst-statistics' ),
 		jsonHeaders
 	);
+};
+
+/**
+ * Uploads large analytics export files in 2MB slices to bypass server upload limits.
+ *
+ * @param file File object selected from file input or dropzone.
+ * @param onProgress Callback invoked as each chunk completes.
+ * @return Promise resolving to finalized file path on server.
+ */
+export const uploadFileInChunks = async(
+	file: File,
+	onProgress?: ( progress: ChunkedUploadProgress ) => void
+): Promise<ChunkedUploadResult> => {
+	const finalizeData = await uploadChunksTo<UploadFinalizeResponse>( 'import', file, onProgress );
 
 	const resolvedId = finalizeData.upload_id || finalizeData.file_path;
 

@@ -6,6 +6,7 @@ use Burst\Admin\Share\Services\Share_Tokens;
 use Burst\Admin\Share\Services\Share_Routing;
 use Burst\Admin\Share\Services\Share_Auth;
 use Burst\Admin\Share\Services\Share_UI;
+use Burst\Admin\Share\Services\Share_Token_Store;
 
 defined( 'ABSPATH' ) || die( 'you do not have access to this page!' );
 
@@ -43,6 +44,9 @@ class Share {
 		add_filter( 'query_vars', [ $this->routing, 'add_query_vars' ] );
 		add_filter( 'burst_verify_nonce', [ $this->tokens, 'verify_nonce_for_shared_links' ], 10, 3 );
 		add_filter( 'burst_share_link_permissions', [ $this->tokens, 'filter_share_link_permissions' ], 10, 0 );
+		// A reset empties the reports table and restarts its ids, so a new report
+		// would otherwise take over the story link of an old one.
+		add_action( 'burst_after_reset', [ Share_Token_Store::class, 'remove_all_report_tokens' ], 10, 0 );
 		// Enforce share-link date/filter restrictions on incoming request args before
 		// any data class (sales, quick-wins, funnel) reads $args['date_start'] for
 		// raw JOIN ON date guards. Priority 5 so ecommerce date filter (10) sees enforced values.
@@ -51,6 +55,9 @@ class Share {
 		add_filter( 'burst_menu', [ $this->ui, 'allowed_tabs_for_current_shared_view' ], PHP_INT_MAX );
 		add_action( 'admin_init', [ $this->routing, 'maybe_flush_rewrite_rules' ] );
 		add_action( 'burst_daily', [ $this->auth, 'cleanup_viewer_sessions' ] );
+		// All links share one viewer account, so a revoke ends every viewer
+		// session; holders of a link that is still valid log in again on reload.
+		add_action( 'burst_share_tokens_revoked', [ $this->auth, 'cleanup_viewer_sessions' ] );
 	}
 
 	/**

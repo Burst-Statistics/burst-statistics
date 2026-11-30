@@ -5,16 +5,38 @@ import HelpTooltip from '@/components/Common/HelpTooltip';
 import { renderPossiblyHtml } from '@/utils/dangerouslySetHtml';
 import useSettingsData from '@/hooks/useSettingsData';
 
+/**
+ * Label of the action button of a task. The prefix of the fix id decides
+ * what the button does: enable an option, retry an operation or run a fix.
+ *
+ * @param {string} fix - The fix id of the task.
+ * @return {string} The translated button label.
+ */
+const getFixLabel = ( fix ) => {
+	if ( fix.startsWith( 'burst_option_' ) ) {
+		return __( 'Enable', 'burst-statistics' );
+	}
+	if ( fix.startsWith( 'burst_retry_' ) ) {
+		return __( 'Retry', 'burst-statistics' );
+	}
+	return __( 'Fix', 'burst-statistics' );
+};
+
 // fallow-ignore-next-line complexity
 const TaskElement = ( props ) => {
 	const { task } = props;
 	const fixTask = useTasks( ( state ) => state.fixTask );
 	const { setValue } = useSettingsData();
 
-	const handleFixTask = async() => {
-		await fixTask( task.id );
+	// Kept in the store: this element remounts when the list above it changes.
+	const isFixing = useTasks( ( state ) => state.fixingTasks.includes( task.id ) );
 
-		if ( task.fix?.startsWith( 'burst_option_' ) ) {
+	const handleFixTask = async() => {
+
+		// False when this task was already being fixed: nothing ran.
+		const hasRun = await fixTask( task.id );
+
+		if ( hasRun && task.fix?.startsWith( 'burst_option_' ) ) {
 			setValue( task.fix.replace( 'burst_option_', '' ), true );
 		}
 	};
@@ -43,14 +65,12 @@ const TaskElement = ( props ) => {
 			)}
 			{task.fix && (
 				<span
-					className="text-blue underline cursor-pointer hover:text-blue-800 hover:no-underline leading-5"
+					className={`text-blue underline hover:text-blue-800 hover:no-underline leading-5 ${isFixing ? 'cursor-wait opacity-50' : 'cursor-pointer'}`}
 					onClick={() => {
 						void handleFixTask();
 					}}
 				>
-					{task.fix.startsWith( 'burst_option_' ) ?
-						__( 'Enable', 'burst-statistics' ) :
-						__( 'Fix', 'burst-statistics' )}
+					{getFixLabel( task.fix )}
 				</span>
 			)}
 			{task.plusone && (

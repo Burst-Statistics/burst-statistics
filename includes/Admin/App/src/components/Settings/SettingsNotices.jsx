@@ -74,13 +74,7 @@ const SettingsNotices = ({ settingsGroup }) => {
 							onToggle={( isOpen ) => handleToggle( index, isOpen )}
 						>
 							<div className="flex flex-col justify-start">
-								<p
-									className={
-										critical ?
-											'text-base font-normal break-words' :
-											'text-base font-normal break-all'
-									}
-								>
+								<p className="text-base font-normal break-words">
 									{setting.notice.description}
 								</p>
 								{setting.notice.url && '' !== setting.notice.url && (

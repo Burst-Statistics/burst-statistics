@@ -25,7 +25,7 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 		 *
 		 * @var string
 		 */
-		public const BUILD = '3.7.5';
+		public const BUILD = '3.7.6';
 
 		/**
 		 * A goal without conversions for this long, while its page gets visitors, is not counting.
@@ -783,10 +783,17 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 			// Sanitize input.
 			$goal_id = $args['goal_id'] === 'all' ? 'all' : (int) $args['goal_id'];
 
+			// The goals block counts from the creation of the goal until now,
+			// whatever period the dashboard shows. For a share link viewer the
+			// start of the link's period, which the share restrictions put in
+			// the arguments, is the earliest start. The end of the period and
+			// the stored filters of the link are not applied here.
+			$share_link_start = self::is_shareable_link_viewer() ? (int) $args['date_start'] : 0;
+
 			if ( $goal_id !== 'all' ) {
 				$goal       = new Goal( $goal_id );
 				$goal_url   = $goal->url;
-				$date_start = $goal->date_created;
+				$date_start = max( $goal->date_created, $share_link_start );
 				$date_end   = 0;
 			} else {
 				$active_goals = $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}burst_goals WHERE status = 'active'" );
@@ -802,7 +809,7 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 						$earliest_date_created = (int) $g->date_created;
 					}
 				}
-				$date_start = $earliest_date_created;
+				$date_start = max( $earliest_date_created, $share_link_start );
 				$date_end   = 0;
 			}
 
@@ -852,8 +859,13 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 
 				// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- dynamic SQL parts and lists.
 				// Query to get top performing page.
-				$top_performer_sql  = $this->get_goal_completed_count_sql( $query_goal_id, $date_start );
-				$top_performer_sql  = str_replace( ' AS value FROM ', ' AS value, statistics.page_url AS title FROM ', $top_performer_sql );
+				$top_performer_sql = $this->get_goal_completed_count_sql( $query_goal_id, $date_start );
+				$top_performer_sql = str_replace( ' AS value FROM ', ' AS value, statistics.page_url AS title FROM ', $top_performer_sql );
+				// The top page is shown by its url, so it follows the visibility rule of the page lists.
+				$visibility_sql = Post_Visibility::create()->get_sql( 'statistics.page_id', 'statistics.page_url' );
+				if ( '' !== $visibility_sql ) {
+					$top_performer_sql .= ' AND ' . $visibility_sql;
+				}
 				$top_performer_sql .= ' GROUP BY statistics.page_url ORDER BY value DESC LIMIT 1';
 
 				// Query to get total number of goal completions.

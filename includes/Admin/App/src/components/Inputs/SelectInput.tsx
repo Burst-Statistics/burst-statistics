@@ -1,3 +1,4 @@
+import { __ } from '@wordpress/i18n';
 import React from 'react';
 import * as Select from '@radix-ui/react-select';
 import { clsx } from 'clsx';
@@ -78,7 +79,7 @@ const SelectInput = React.forwardRef<HTMLButtonElement, SelectInputProps>(
 							'hover:bg-gray-100 cursor-pointer'
 					)}
 				>
-					<Select.Value placeholder="Select an option…" />
+					<Select.Value placeholder={__( 'Select an option...', 'burst-statistics' )} />
 					<Select.Icon className="text-base">
 						<Icon
 							name="chevron-down"

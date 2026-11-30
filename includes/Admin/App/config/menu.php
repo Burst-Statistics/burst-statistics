@@ -28,7 +28,7 @@ return [
 	[
 		'id'             => 'sources',
 		'title'          => __( 'Sources', 'burst-statistics' ),
-		'description'    => __( 'Analyze where your traffic comes from, including search engines, social media, referrers, and UTM campaigns.', 'burst-statistics' ),
+		'description'    => __( 'Analyze where your traffic comes from, including search engines, social media, referrers, UTM campaigns, and AI crawlers.', 'burst-statistics' ),
 		'default_hidden' => false,
 		'menu_items'     => [],
 		'capabilities'   => 'view_burst_statistics',
@@ -210,8 +210,13 @@ return [
 				'group_id'    => 'notifications',
 				'icon'        => 'bell',
 				'title'       => __( 'Notifications', 'burst-statistics' ),
-				'description' => __( 'Configure traffic spike and drop alerts, email recipients, Slack notifications, and dashboard notices.', 'burst-statistics' ),
+				'description' => __( 'Configure uptime monitoring, traffic spike and drop alerts, email recipients, Slack notifications, and dashboard notices.', 'burst-statistics' ),
 				'groups'      => [
+					[
+						'id'          => 'uptime',
+						'title'       => __( 'Uptime monitoring', 'burst-statistics' ),
+						'description' => __( 'Burst checks your site from outside WordPress and emails you when it stops responding.', 'burst-statistics' ),
+					],
 					[
 						'id'          => 'alerts',
 						'title'       => __( 'Alerts', 'burst-statistics' ),

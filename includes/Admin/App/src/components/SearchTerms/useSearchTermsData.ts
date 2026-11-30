@@ -23,12 +23,28 @@ export type SearchTermRow = {
 	/** Searches where the AI found nothing relevant. */
 	ai_none: number;
 
-	/** Title and url of the most-shown suggestion, empty when none. */
+	/** Title, URL, and post ID of the most-shown suggestion, empty when none. */
+	ai_post_id?: number;
 	ai_title: string;
 	ai_url: string;
 
 	/** Number of other pages that were suggested for the term. */
 	ai_alternatives: number;
+
+	/** Term coverage status: no_page, weak_match, covered, or null. */
+	status?: 'no_page' | 'weak_match' | 'covered' | null;
+
+	/** Suggested editorial action: write, improve, or null. */
+	action?: 'write' | 'improve' | null;
+
+	/** Metric alias for action. */
+	content?: 'write' | 'improve' | null;
+
+	/** Share of this term's searches that found nothing, as a fraction (0-1). */
+	no_result_share?: number;
+
+	/** Share of shown suggestions that were opened next (0-100), or null below 20 times shown. */
+	ai_click_rate?: number | null;
 };
 
 type UseSearchTermsDataReturn = {

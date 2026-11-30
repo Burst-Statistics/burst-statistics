@@ -115,7 +115,7 @@ return [
 		'mainwp'      => true,
 		'msg'         => __( 'Your WordPress cron hasn’t been triggered for over 24 hours. As a result, Burst can’t update first visit and bounce data until it runs again.', 'burst-statistics' ),
 		'icon'        => 'warning',
-		'url'         => 'instructions/cron-error/',
+		'url'         => 'how-to-fix-the-wordpress-cron-issue/',
 		'dismissible' => false,
 	],
 	[
@@ -305,7 +305,7 @@ return [
 		],
 		'msg'                 => __( 'If you have configured a cookiebanner to ask consent for statistics, this will cause Burst not to track any user who is not flagged by the cookie banner as having consent for statistics.', 'burst-statistics' ),
 		'icon'                => 'warning',
-		'url'                 => 'wp-consent-api-integration',
+		'url'                 => 'guides/wp-consent-api-integration/',
 		'dismissible'         => true,
 		'plusone'             => true,
 		'dismiss_permanently' => true,

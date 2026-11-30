@@ -7,7 +7,7 @@
 
 namespace Burst\Admin\Import\Adapters\File;
 
-use ZipArchive;
+use Burst\Admin\Import\Helpers\Zip_Member_Extractor;
 
 defined( 'ABSPATH' ) || die();
 
@@ -54,31 +54,29 @@ class Plausible_Adapter extends Csv_File_Adapter {
 	}
 
 	/**
-	 * Resolve actual CSV file path (e.g. unzipping archives if necessary).
+	 * Resolve the CSV to import, taking it out of a Plausible zip export when needed.
+	 *
+	 * Only imported_pages.csv (preferred) or imported_visitors.csv is read
+	 * from the archive, and it is written under a fixed name next to the
+	 * upload. The archive itself is never extracted, see Zip_Member_Extractor.
+	 * Side effect: writes plausible_<member> into the upload sandbox.
 	 *
 	 * @param string $file_path Uploaded file path.
+	 * @return string Path of the CSV to read, or the uploaded path when it is not a zip or holds neither CSV.
 	 */
 	protected function get_csv_file_path( string $file_path ): string {
-		$target_csv = $file_path;
-		$is_zip     = str_ends_with( strtolower( $file_path ), '.zip' );
+		if ( ! str_ends_with( strtolower( $file_path ), '.zip' ) ) {
+			return $file_path;
+		}
 
-		if ( $is_zip && class_exists( 'ZipArchive' ) ) {
-			$zip = new ZipArchive();
-			if ( true === $zip->open( $file_path ) ) {
-				$extract_dir = dirname( $file_path ) . '/plausible_unpacked';
-				wp_mkdir_p( $extract_dir );
-				$zip->extractTo( $extract_dir );
-				$zip->close();
-
-				if ( file_exists( $extract_dir . '/imported_pages.csv' ) ) {
-					$target_csv = $extract_dir . '/imported_pages.csv';
-				} elseif ( file_exists( $extract_dir . '/imported_visitors.csv' ) ) {
-					$target_csv = $extract_dir . '/imported_visitors.csv';
-				}
+		foreach ( [ 'imported_pages.csv', 'imported_visitors.csv' ] as $member ) {
+			$target_csv = dirname( $file_path ) . '/plausible_' . $member;
+			if ( Zip_Member_Extractor::extract_member( $file_path, $member, $target_csv ) ) {
+				return $target_csv;
 			}
 		}
 
-		return $target_csv;
+		return $file_path;
 	}
 
 	/**

@@ -117,6 +117,9 @@ export interface BurstSettings {
 	home_url: string;
 	admin_ajax_url: string;
 	dashboard_url: string;
+
+	/** Base url of wp-admin, with a trailing slash. */
+	admin_url?: string;
 	network_link?: string;
 	nonce: string;
 	burst_nonce: string;
@@ -125,6 +128,9 @@ export interface BurstSettings {
 	view_sales_burst_statistics: boolean;
 	manage_burst_statistics: boolean;
 	can_install_plugins: boolean;
+
+	/** False for share viewers and inside a MainWP dashboard, where links into wp-admin do not work. */
+	can_edit_posts?: boolean;
 	share_link_permissions?: Record<string, unknown>;
 	json_translations: string[];
 	date_format: string;

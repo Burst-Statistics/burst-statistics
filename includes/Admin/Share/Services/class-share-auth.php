@@ -7,6 +7,7 @@ use Burst\Traits\Admin_Helper;
 use Burst\Traits\Save;
 use Burst\Traits\Sanitize;
 use Burst\Admin\Share\Share;
+use Burst\Frontend\Share\Viewer_Lockdown;
 
 class Share_Auth {
 	use Admin_Helper;
@@ -33,7 +34,7 @@ class Share_Auth {
 			return;
 		}
 
-		$username = 'burst_statistics_viewer';
+		$username = Viewer_Lockdown::VIEWER_LOGIN;
 		$user     = get_user_by( 'login', $username );
 		if ( ! $user ) {
 			return;
@@ -69,7 +70,8 @@ class Share_Auth {
 			}
 
 			$user->add_role( 'burst_viewer' );
-			Capability::add_capability( 'view', [ 'burst_viewer' ] );
+			// This site only: the viewer role is set up per site, by that site's own manager.
+			Capability::add_capability( 'view', [ 'burst_viewer' ], false );
 		}
 	}
 
@@ -81,7 +83,7 @@ class Share_Auth {
 			return;
 		}
 
-		$username = 'burst_statistics_viewer';
+		$username = Viewer_Lockdown::VIEWER_LOGIN;
 		$user     = get_user_by( 'login', $username );
 		if ( ! $user ) {
 			if ( get_role( 'burst_viewer' ) === null ) {
@@ -105,7 +107,8 @@ class Share_Auth {
 					'show_admin_bar_front' => 'false',
 				]
 			);
-			Capability::add_capability( 'view', [ 'burst_viewer' ] );
+			// This site only: the viewer role is set up per site, by that site's own manager.
+			Capability::add_capability( 'view', [ 'burst_viewer' ], false );
 		}
 	}
 
@@ -131,7 +134,7 @@ class Share_Auth {
 	 * Only fills empty fields so a manually edited profile is left untouched.
 	 */
 	public function backfill_viewer_profile(): void {
-		$user = get_user_by( 'login', 'burst_statistics_viewer' );
+		$user = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
 		if ( ! $user ) {
 			return;
 		}
@@ -156,7 +159,7 @@ class Share_Auth {
 	 * @return int The User ID of the viewer user.
 	 */
 	public function get_viewer_user(): int {
-		$username = 'burst_statistics_viewer';
+		$username = Viewer_Lockdown::VIEWER_LOGIN;
 		$user     = get_user_by( 'login', $username );
 
 		if ( ! $user ) {
@@ -178,7 +181,7 @@ class Share_Auth {
 	 * Side effects: updates the viewer user and destroys its sessions.
 	 */
 	public function reset_viewer_account(): void {
-		$user = get_user_by( 'login', 'burst_statistics_viewer' );
+		$user = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
 		if ( ! $user ) {
 			return;
 		}
@@ -207,15 +210,24 @@ class Share_Auth {
 	}
 
 	/**
-	 * Delete all sessions for the burst_statistics_viewer user.
+	 * Delete all sessions for the burst_statistics_viewer user and give it a
+	 * new random password.
+	 *
 	 * Runs daily via burst_daily cron to ensure viewer sessions never exceed 24 hours.
+	 * The password reset covers sites where Burst does not run: on multisite
+	 * the viewer is one network user and its session cookie also works there
+	 * (e.g. the network profile at /wp-admin/user/profile.php), where
+	 * Viewer_Lockdown is not loaded to stop it setting a password. Such a
+	 * password then lasts a day at most. Share links sign in with
+	 * wp_set_auth_cookie(), so they never need the password.
 	 */
 	public function cleanup_viewer_sessions(): void {
-		$user = get_user_by( 'login', 'burst_statistics_viewer' );
+		$user = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
 		if ( ! $user ) {
 			return;
 		}
 
+		wp_set_password( wp_generate_password( 64, true, true ), $user->ID );
 		$manager = \WP_Session_Tokens::get_instance( $user->ID );
 		$manager->destroy_all();
 	}

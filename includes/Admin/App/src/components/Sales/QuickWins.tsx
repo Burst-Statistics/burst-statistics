@@ -187,7 +187,8 @@ const QuickWins = (): JSX.Element => {
 		return (
 			<Tooltip
 				content={__(
-					'Identifying meaningful trends is a demanding process. To ensure your WordPress dashboard remains fast and responsive, we calculate these opportunities periodically. This gives you valuable insights from the past 30 days without slowing down your website.'
+					'Identifying meaningful trends is a demanding process. To ensure your WordPress dashboard remains fast and responsive, we calculate these opportunities periodically. This gives you valuable insights from the past 30 days without slowing down your website.',
+					'burst-statistics'
 				)}
 			>
 				<span className="cursor-help text-sm text-text-gray flex items-center gap-2 bg-gray-100 p-2 rounded-md border border-gray-200">

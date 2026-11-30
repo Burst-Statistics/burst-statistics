@@ -17,6 +17,10 @@ require_once __DIR__ . '/includes/base-path.php';
 define( 'BASE_PATH', rtrim( burst_find_wordpress_base_path(), '/' ) . '/' );
 // Load WordPress Core.
 if ( ! file_exists( BASE_PATH . 'wp-load.php' ) ) {
+	// Respond with an error status: a plain die() returns 200, which makes the
+	// reachability test select the beacon transport while every hit is lost,
+	// instead of falling back to the REST API.
+	http_response_code( 500 );
 	die( 'WordPress not installed here' );
 }
 require_once BASE_PATH . 'wp-load.php';

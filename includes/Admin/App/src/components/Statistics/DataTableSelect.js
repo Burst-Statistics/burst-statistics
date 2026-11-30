@@ -1,3 +1,4 @@
+import { __ } from '@wordpress/i18n';
 import * as Select from '@radix-ui/react-select';
 import Icon from '@/utils/Icon';
 import ProPopover from '../Common/ProPopover';
@@ -51,7 +52,7 @@ const DataTableSelect = ({ value, onChange, options }) => {
 	return (
 		<Select.Root value={value} onValueChange={handleValueChange}>
 			<Select.Trigger className="inline-flex items-center justify-between cursor-pointer py-2 px-0 all-[unset]">
-				<Select.Value placeholder="Select an option…" />
+				<Select.Value placeholder={__( 'Select an option...', 'burst-statistics' )} />
 				<Select.Icon className="ml-2">
 					<Icon name="chevron-down" />
 				</Select.Icon>

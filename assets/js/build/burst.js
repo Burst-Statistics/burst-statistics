@@ -511,7 +511,7 @@ burst.pageWeight.init();
 
 /**
  * Goals tracking bootstrap: normalizes active/completed goal IDs and loads
- * the goals tracking script if active goals match the current page.
+ * the goals tracking script when the site has active goals.
  *
  * Concatenated into full builds; omitted from essentials builds.
  */
@@ -529,7 +529,7 @@ if (burst.goals?.completed) {
 
 // Inject goals script as a regular script tag to avoid CORS issues in headless setups.
 // Dynamic import() enforces CORS; a script tag does not.
-if (burst.goals?.active?.some(goal => !goal.page_url || goal.page_url === '' || goal.page_url === burst.options.pageUrl)) {
+if (burst.goals?.active?.length) {
   const script = document.createElement('script');
   script.id = 'burst-goals-js';
   script.async = true;
@@ -547,7 +547,6 @@ burst.getGoalsData = function () {
  * @typedef {Object} BurstOptions
  * @property {string} privacy_level
  * @property {boolean} cookieless
- * @property {string} pageUrl
  * @property {boolean} beacon_enabled
  * @property {boolean} do_not_track
  * @property {boolean} enable_turbo_mode
@@ -571,6 +570,7 @@ burst.getGoalsData = function () {
  * @property {string|null} tracking.currentUrl
  * @property {string} tracking.beacon_url
  * @property {string} tracking.ajaxUrl
+ * @property {string} [tracking.rest_url] REST track route, missing in vars printed by older versions.
  * @property {BurstOptions} options
  * @property {Object} pageWeight
  * @property {boolean} pageWeight.eligible
@@ -931,43 +931,77 @@ const burst_beacon_request = (payload) => {
 };
 
 /**
- * Make a XMLHttpRequest and return a promise
- * @param obj
- * @returns {Promise<unknown>}
+ * Get the URL of the REST track route.
+ *
+ * Vars printed by an older version (a page cached before an update) have no
+ * rest_url, so fall back to the ?rest_route= form next to admin-ajax.php,
+ * which resolves with every permalink setting.
+ *
+ * @returns {string} The REST track route URL.
+ */
+const burst_get_rest_track_url = () => {
+  if (burst.tracking.rest_url) {
+    return burst.tracking.rest_url;
+  }
+
+  const siteUrl = (burst.tracking.ajaxUrl || '/wp-admin/admin-ajax.php').replace(/wp-admin\/admin-ajax\.php$/, '');
+  return `${siteUrl}?rest_route=/burst/v1/track`;
+};
+
+/**
+ * Send the hit payload to the REST track route.
+ *
+ * Uses plain fetch instead of wp.apiFetch, so tracking does not depend on
+ * wp-api-fetch and its dependencies: optimization plugins that defer or
+ * reorder those scripts broke wp.apiFetch, and with it every hit. The body
+ * stays a JSON-encoded JSON string, the format rest_track_hit() expects.
+ *
+ * Failures, including a missing fetch, are passed to burst_log_tracking_error()
+ * instead of rejecting, so a failed hit never throws in the page.
+ *
+ * The request sends no credentials or Accept option: same-origin credentials
+ * are the fetch default and the route answers JSON regardless. Every byte here
+ * also ships to sites on the beacon transport, which never run this function.
+ *
+ * @param {string} payload The JSON payload.
+ * @returns {Promise<void>} Resolves after the request, never rejects.
+ */
+const burst_rest_request = async (payload) => {
+  let status = 0;
+  let error = 'Non-200 status';
+  try {
+    const url = new URL(burst_get_rest_track_url(), location.href);
+    url.searchParams.set('token', Math.random().toString(36).substring(2, 9));// nosemgrep
+    // A string, not the URL object: scripts that wrap fetch often expect one.
+    const response = await fetch(url.href, {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) {
+      return;
+    }
+    status = response.status;
+  } catch (e) {
+    error = e?.message || 'Burst tracking request failed';
+  }
+  burst_log_tracking_error({ status, error, data: payload });
+};
+
+/**
+ * Send the hit payload with the transport the site supports.
+ *
+ * @param {Object} obj Request object, with the hit in obj.data.
+ * @returns {Promise<void>|undefined} Settles after a REST request, never rejects.
  */
 const burst_api_request = obj => {
   const payload = JSON.stringify(obj.data || {});
-  return new Promise(resolve => {
-    if (burst.options.beacon_enabled) {
-      burst_beacon_request(payload);
-      resolve({ status: 200, data: 'ok' });
-    } else {
-      const token = Math.random().toString(36).substring(2, 9);// nosemgrep
-      wp.apiFetch({
-        path: `/burst/v1/track/?token=${token}`,
-        keepalive: true,
-        method: 'POST',
-        data: payload,
-      }).then(res => {
-        const status = res.status || 200;
-        resolve({ status, data: res.data || res });
-        if (status !== 200) {
-          burst_log_tracking_error({
-            status,
-            error: 'Non-200 status',
-            data: payload
-          });
-        }
-      }).catch(error => {
-        resolve({ status: 200, data: 'ok' });
-        burst_log_tracking_error({
-          status: 0,
-          error: error?.message || 'Burst tracking request failed',
-          data: payload
-        });
-      });
-    }
-  });
+  if (burst.options.beacon_enabled) {
+    return burst_beacon_request(payload);
+  }
+
+  return burst_rest_request(payload);
 };
 
 

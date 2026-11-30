@@ -69,7 +69,7 @@ export const METRIC_DEFINITIONS = {
 	// Ecommerce charts.
 	sales_forecast_chart: {
 		label: __( 'Revenue over time', 'burst-statistics' ),
-		definition: __( 'Your store\'s total revenue per period: tracked orders plus subscription renewals. With "Next 12 months" enabled, the chart shows the last 12 complete months and the dashed line projects the next 12: each month starts from the same month last year, scaled by your store\'s year-over-year growth, and the current month blends what is already earned with its own pace.', 'burst-statistics' ),
+		definition: __( 'Your store\'s total revenue per period: tracked orders plus subscription renewals. With "Next 12 months" enabled, the chart shows the last 12 complete months and the dashed line projects the next 12: each month starts from the same month last year, scaled by your store\'s year-over-year growth, and the current month adds the forecast for its remaining days to what is already earned.', 'burst-statistics' ),
 		whyItMatters: __( 'Seeing measured revenue and its projection in one line helps you spot seasonality and plan ahead.', 'burst-statistics' ),
 		url: 'https://burst-statistics.com/guides/how-sales-forecasts-are-calculated/'
 	},
@@ -83,13 +83,13 @@ export const METRIC_DEFINITIONS = {
 	// Growth block.
 	growth_forecast_this_year: {
 		label: __( 'Forecasted revenue this year', 'burst-statistics' ),
-		definition: __( 'Projected total revenue for the current calendar year: the completed months as measured, plus the forecast for the remaining months (the current month extrapolated from its own pace). The change compares it with last year\'s total.', 'burst-statistics' ),
+		definition: __( 'Projected total revenue for the current calendar year: the completed months as measured, plus the forecast for the remaining months (for the current month: what is already earned plus the forecast for the days still to come). The change compares it with last year\'s total.', 'burst-statistics' ),
 		whyItMatters: __( 'The projected year total against last year is the quickest honest read on whether your store is actually growing.', 'burst-statistics' ),
 		url: 'https://burst-statistics.com/guides/how-sales-forecasts-are-calculated/'
 	},
 	growth_forecast_this_month: {
 		label: __( 'Forecasted revenue this month', 'burst-statistics' ),
-		definition: __( 'Projected total revenue for the current month: what is already earned (read from your store\'s own order records, including subscription renewals, where available) extrapolated over the full month at its own pace. The change compares it with the same month last year, so seasonality does not read as growth or decline.', 'burst-statistics' ),
+		definition: __( 'Projected total revenue for the current month: what is already earned (read from your store\'s own order records, including subscription renewals, where available) plus the forecast for the rest of the month, based on how the same month went last year. The change compares it with the same month last year, so seasonality does not read as growth or decline.', 'burst-statistics' ),
 		whyItMatters: __( 'Comparing this month to the same month last year shows whether you are ahead of your own seasonal pattern.', 'burst-statistics' ),
 		url: 'https://burst-statistics.com/guides/how-sales-forecasts-are-calculated/'
 	},

@@ -1,4 +1,4 @@
-import { __, sprintf } from '@wordpress/i18n';
+import { __ } from '@wordpress/i18n';
 import { createInterpolateElement } from '@wordpress/element';
 import { useEffect, useState } from 'react';
 import useGSCData from '@/hooks/useGSCData';
@@ -7,6 +7,7 @@ import { GoogleSearchConsoleIcon } from '@/components/Common/GoogleSearchConsole
 import Modal from '@/components/Common/Modal';
 import Icon from '@/utils/Icon';
 import { formatUnixToDateTime } from '@/utils/formatting';
+import { getSearchConsolePropertyMessage, SEARCH_CONSOLE_GUIDE_URL } from '@/utils/searchConsoleMessages';
 
 /**
  * Settings field that connects / disconnects Google Search Console.
@@ -21,12 +22,23 @@ import { formatUnixToDateTime } from '@/utils/formatting';
 
 // fallow-ignore-next-line complexity -- Manages OAuth connect/disconnect UI states with status-conditional rendering; branching is inherent to multi-step authorization flow.
 const GoogleSearchConsoleField = () => {
-	const { status, propertyStatus, siteUrl, retryAt, isFetching, isConnecting, isDisconnecting, error, connect, cancelConnect, disconnect } = useGSCData();
+	const { status, property, propertyStatus, siteUrl, retryAt, isFetching, isConnecting, isDisconnecting, error, connect, cancelConnect, disconnect } = useGSCData();
 	const [ connectOpen, setConnectOpen ] = useState( false );
 	const [ disconnectOpen, setDisconnectOpen ] = useState( false );
 
 	const isConnected = 'connected' === status;
 	const needsReconnect = 'needs-reconnect' === status;
+	const propertyMessage = getSearchConsolePropertyMessage(
+		propertyStatus,
+		property,
+		siteUrl,
+		'paused' === propertyStatus ? formatUnixToDateTime( retryAt ) : ''
+	);
+	const guideLink = (
+		<a href={ SEARCH_CONSOLE_GUIDE_URL } target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+			{ __( 'Help with connecting', 'burst-statistics' ) }
+		</a>
+	);
 
 	// Close the connect modal once the connection lands.
 	useEffect( () => {
@@ -92,24 +104,14 @@ const GoogleSearchConsoleField = () => {
 				) }
 			</p>
 
-			{ isConnected && 'none' === propertyStatus && (
-				<p className="mt-4 text-sm text-red">
-					{ sprintf(
-
-						/* translators: %s is the site URL that needs a Search Console property. */
-						__( 'No matching property found. Add a URL-prefix property for %s in Search Console.', 'burst-statistics' ),
-						siteUrl
-					) }
-				</p>
-			) }
-
-			{ isConnected && 'paused' === propertyStatus && (
-				<p className="mt-4 text-sm text-text-gray">
-					{ sprintf(
-
-						/* translators: %s is the time when Search Console property resolution will retry. */
-						__( 'Search Console access was temporarily denied. Stored data is retained and syncing will retry after %s.', 'burst-statistics' ),
-						formatUnixToDateTime( retryAt )
+			{ isConnected && propertyMessage && (
+				<p className={ `mt-4 text-sm ${ propertyMessage.isError ? 'text-red' : 'text-text-gray' }` } data-testid="gsc-property-status">
+					{ propertyMessage.text }
+					{ propertyMessage.isError && (
+						<>
+							{ ' ' }
+							{ guideLink }
+						</>
 					) }
 				</p>
 			) }
@@ -120,6 +122,11 @@ const GoogleSearchConsoleField = () => {
 					<div className="flex flex-col gap-4">
 						<p className="text-text-gray">
 							{ __( 'Burst will open a Google window where you can grant read-only access to your Search Console data. Keep this tab open while you authorize.', 'burst-statistics' ) }
+						</p>
+						<p className="text-text-gray">
+							{ __( 'Sign in with a Google account that can see this site in Search Console. Any user role on the property works, you don’t need to be its owner.', 'burst-statistics' ) }
+							{ ' ' }
+							{ guideLink }
 						</p>
 						{ isConnecting && (
 							<div className="flex items-center gap-2 text-text-gray">

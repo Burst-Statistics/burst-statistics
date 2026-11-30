@@ -1,17 +1,34 @@
-const BurstLogo = ({ className = '' }) => {
-	const uFillColor = 'var(--color-text-black)';
-	const gradientId = 'burst-logo-gradient';
+import { useId } from 'react';
+import { __ } from '@wordpress/i18n';
+
+/**
+ * Burst wordmark ("burst") as an inline SVG.
+ *
+ * @param {Object} props              - Component properties.
+ * @param {string} [props.className]  - Class names for sizing.
+ * @param {string} [props.uFillColor] - Fill of the "u". The default follows the dashboard's light and dark theme; pass "currentColor" outside the dashboard, such as in the block editor.
+ * @param {Object} [props.style]      - Extra inline styles, for places outside the Tailwind scope.
+ * @return {JSX.Element} SVG element.
+ */
+const BurstLogo = ({ className = '', uFillColor = 'var(--color-text-black)', style = {} }) => {
+
+	// A per-instance id keeps the gradient reference unique when the logo renders more than once on a page. The colons useId adds are stripped, as they are not safe inside url(#…).
+	const gradientId = `burst-logo-gradient-${ useId().replace( /[^a-zA-Z0-9_-]/g, '' ) }`;
 
 	return (
 		<svg
 			xmlns="http://www.w3.org/2000/svg"
 			viewBox="0 0 342 117"
 			className={className}
+			role="img"
+			aria-label={ __( 'Burst Statistics', 'burst-statistics' ) }
+			focusable="false"
 			style={{
 				fillRule: 'evenodd',
 				clipRule: 'evenodd',
 				strokeLinejoin: 'round',
-				strokeMiterlimit: 2
+				strokeMiterlimit: 2,
+				...style
 			}}
 		>
 			<path

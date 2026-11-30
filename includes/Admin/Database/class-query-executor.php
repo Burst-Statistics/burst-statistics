@@ -55,7 +55,7 @@ class Query_Executor {
 	private string $cache_salt          = '';
 
 	/**
-	 * Whether the last run() hit a MySQL execution timeout. A timeout returns
+	 * Whether the last run() hit a database timeout or its cached cooldown. A timeout returns
 	 * the same empty result as a genuinely empty table, so callers that
 	 * paginate (e.g. the COLLECT pass) must check this to avoid mistaking a
 	 * failed page for the end of the data.
@@ -63,7 +63,7 @@ class Query_Executor {
 	public bool $timed_out = false;
 
 	/**
-	 * Whether the last run() encountered any database query error.
+	 * Whether the last run() encountered a database query error or its cached timeout.
 	 */
 	public bool $failed = false;
 
@@ -223,6 +223,8 @@ class Query_Executor {
 			$cache_key = $this->get_query_cache_key( $sql, $output_type, $is_single_row );
 
 			if ( $this->is_query_timeout_cached( $cache_key, $this->cache_group ) ) {
+				$this->timed_out = true;
+				$this->failed    = true;
 				return $this->empty_result( $method );
 			}
 

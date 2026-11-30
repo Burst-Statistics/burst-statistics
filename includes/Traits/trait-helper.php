@@ -92,6 +92,51 @@ trait Helper {
 	}
 
 	/**
+	 * Check whether a post exists that visitors cannot view.
+	 *
+	 * Core decides which statuses are viewable. A status another plugin
+	 * registers is unknown on a Burst REST request, where the optimizer skips
+	 * other plugins, and counts as not viewable there.
+	 *
+	 * A trashed post counts by the status it had before: the path of a post
+	 * that was published is already public, and a new page can take it over
+	 * while the old one sits in the trash.
+	 *
+	 * @param int $post_id Post ID, 0 for a goal that is not bound to a post.
+	 * @return bool False for a publicly viewable post and for a post that does not exist.
+	 */
+	protected function is_non_public_post( int $post_id ): bool {
+		// get_post_status( 0 ) would read the global post instead.
+		if ( $post_id <= 0 ) {
+			return false;
+		}
+
+		// An attachment's 'inherit' resolves to the status of its parent here.
+		$status = get_post_status( $post_id );
+		if ( false === $status ) {
+			return false;
+		}
+
+		if ( 'trash' === $status ) {
+			$status = (string) get_post_meta( $post_id, '_wp_trash_meta_status', true );
+		}
+
+		return ! is_post_status_viewable( $status );
+	}
+
+	/**
+	 * Schedule a single combined js file rebuild for the current site, unless one is pending.
+	 *
+	 * The rebuild runs from cron, so it also works for a user who cannot manage
+	 * Burst, for whom Admin::create_js_file() returns early.
+	 */
+	protected function schedule_js_file_refresh(): void {
+		if ( ! wp_next_scheduled( 'burst_create_js_file' ) ) {
+			wp_schedule_single_event( time() + 10, 'burst_create_js_file' );
+		}
+	}
+
+	/**
 	 * Check whether a dashboard data endpoint may return data under essentials mode.
 	 *
 	 * The endpoint-to-feature map lives here, next to the non-essentials list, so
@@ -741,5 +786,18 @@ trait Helper {
 
 		// Return other types (int, etc.) as-is.
 		return $input;
+	}
+
+	/**
+	 * The post statuses whose posts anyone can view, plus 'inherit': an
+	 * attachment takes its status from its parent. Core decides the list, so
+	 * a status registered as public by a plugin counts when that plugin is
+	 * loaded; on a Burst REST request the optimizer skips other plugins and
+	 * such a status is not in the list.
+	 *
+	 * @return string[] Post status names.
+	 */
+	protected function get_publicly_viewable_post_statuses(): array {
+		return array_merge( array_values( array_filter( get_post_stati(), 'is_post_status_viewable' ) ), [ 'inherit' ] );
 	}
 }

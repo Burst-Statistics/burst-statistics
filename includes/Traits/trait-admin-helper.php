@@ -3,6 +3,7 @@
 namespace Burst\Traits;
 
 use Burst\Admin\Share\Share;
+use Burst\Admin\Share\Services\Share_Token_Store;
 use Burst\Frontend\Ip\Ip;
 use Burst\Frontend\Share\Share_Expired;
 use function Burst\burst_loader;
@@ -192,40 +193,55 @@ trait Admin_Helper {
 	}
 
 	/**
-	 * Validate a share token
+	 * Validate a share token: it must be stored, not expired, and within the
+	 * request limit for this link.
+	 *
+	 * Side effects: counts the request in a transient, and prunes expired
+	 * tokens from the stored list (see Share_Token_Store::get_valid()).
+	 *
+	 * @param string $token The share token to check.
+	 * @return bool Whether the token grants access.
 	 */
 	public static function validate_share_token( string $token ): bool {
 		if ( ! preg_match( '/^[a-f0-9]{32}$/i', $token ) ) {
 			return false;
 		}
 
-		$existing_tokens = get_option( 'burst_share_tokens', [] );
-		$valid           = false;
-		$current_time    = time();
-		foreach ( $existing_tokens as $key => $token_data ) {
-			if ( $token_data['expires'] !== 0 && $token_data['expires'] < $current_time ) {
-				// Token expired, remove it.
-				unset( $existing_tokens[ $key ] );
-				continue;
-			}
-			if ( $token_data['token'] === $token ) {
-				$valid = true;
-				break;
-			}
+		// Look the token up before counting: an unknown token must not write
+		// anything, or any visitor could fill wp_options with counter rows.
+		if ( ! self::is_stored_share_token( $token ) ) {
+			return false;
 		}
+
 		$request_count = (int) get_transient( "burst_shared_link_request_count_$token" );
 		++$request_count;
 		set_transient( "burst_shared_link_request_count_$token", $request_count, MINUTE_IN_SECONDS );
 
 		if ( $request_count > apply_filters( 'burst_max_shared_link_requests', 100 ) ) {
-			// Exceeded max requests for this shared link.
-			self::error_log( "Shared link token $token has exceeded max requests: $request_count" );
+			// Exceeded max requests for this shared link. The token is a
+			// credential, so only its first characters go into the log.
+			self::error_log( 'Shared link token ' . substr( $token, 0, 6 ) . "… has exceeded max requests: $request_count" );
 			return false;
 		}
 
-		// Update the option to remove expired tokens.
-		update_option( 'burst_share_tokens', $existing_tokens, false );
-		return $valid;
+		return true;
+	}
+
+	/**
+	 * Whether a token is in the stored list and has not expired.
+	 *
+	 * Side effects: prunes expired tokens from the stored list (see
+	 * Share_Token_Store::get_valid()).
+	 *
+	 * @param string $token The share token to look up.
+	 */
+	private static function is_stored_share_token( string $token ): bool {
+		foreach ( Share_Token_Store::get_valid( time() ) as $token_data ) {
+			if ( hash_equals( (string) ( $token_data['token'] ?? '' ), $token ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -283,6 +299,70 @@ trait Admin_Helper {
 		}
 		$user = wp_get_current_user();
 		return burst_loader()->is_shareable_link_viewer = in_array( 'burst_viewer', $user->roles, true );
+	}
+
+	/**
+	 * Limit query arguments to what the current share link allows.
+	 *
+	 * The one door to Share_Routing::apply_share_link_restrictions(): for a
+	 * share link viewer the stored period (or the story window of a report)
+	 * and the stored filters replace the requested ones. For every other
+	 * reader, and in cron and WP-CLI, the arguments come back unchanged.
+	 *
+	 * Pass the request when the arguments were read from it. Without a request
+	 * the arguments count as a query an endpoint builds itself, which may also
+	 * cover the period before the stored one (the comparison).
+	 *
+	 * @param array<string, mixed>  $args    Query arguments: date_start, date_end, filters and the compare dates.
+	 * @param \WP_REST_Request|null $request The request the arguments were read from, when there is one.
+	 * @return array<string, mixed> The arguments the current reader may query with.
+	 */
+	protected static function restrict_args_to_share_link( array $args, ?\WP_REST_Request $request = null ): array {
+		if ( ! self::is_shareable_link_viewer() ) {
+			return $args;
+		}
+
+		$loader = burst_loader();
+		if ( ! isset( $loader->admin, $loader->admin->share, $loader->admin->share->routing ) ) {
+			return $args;
+		}
+
+		return $loader->admin->share->routing->apply_share_link_restrictions( $args, $request );
+	}
+
+	/**
+	 * The start and end time a request may read statistics for.
+	 *
+	 * Every place that takes a start and end date from a request, an ability
+	 * or an action passes them through here. A viewer of a share link without
+	 * the date permission gets the period stored with the link, whatever dates
+	 * were asked for. The dates always count as input of the caller, also
+	 * without a request, so the exception for a query an endpoint builds itself
+	 * (the period before the stored one) never applies here.
+	 *
+	 * A report link is limited per content block: on an endpoint that is not
+	 * one of its blocks the dates come back unchanged, and the tab check is
+	 * what refuses such a request.
+	 *
+	 * @param int                   $date_start Requested start as a Unix timestamp, 0 for none.
+	 * @param int                   $date_end   Requested end as a Unix timestamp, 0 for none.
+	 * @param \WP_REST_Request|null $request    The request the dates were read from, when there is one.
+	 * @return array{date_start: int, date_end: int} The period the current reader may query.
+	 */
+	protected static function get_allowed_date_range( int $date_start, int $date_end, ?\WP_REST_Request $request = null ): array {
+		$args = self::restrict_args_to_share_link(
+			[
+				'date_start' => $date_start,
+				'date_end'   => $date_end,
+			],
+			// Without a request the share rules read the endpoint from the current request.
+			$request ?? new \WP_REST_Request()
+		);
+
+		return [
+			'date_start' => absint( $args['date_start'] ?? 0 ),
+			'date_end'   => absint( $args['date_end'] ?? 0 ),
+		];
 	}
 
 	/**
@@ -366,6 +446,8 @@ trait Admin_Helper {
 				'smartmatch_active'                    => \Burst\Admin\Search\Search::is_smartmatch_active(),
 				'admin_ajax_url'                       => add_query_arg( [ 'action' => 'burst_rest_api_fallback' ], admin_url( 'admin-ajax.php' ) ),
 				'dashboard_url'                        => $this->admin_url( 'burst' ),
+				// Base for links into wp-admin, such as a new post from a search term.
+				'admin_url'                            => admin_url(),
 				'network_link'                         => network_site_url( 'plugins.php' ),
 
 				// Security and authentication.
@@ -378,6 +460,8 @@ trait Admin_Helper {
 				'view_sales_burst_statistics'          => $this->user_can_view_sales(),
 				'manage_burst_statistics'              => $this->user_can_manage(),
 				'can_install_plugins'                  => $user_can_install,
+				// A MainWP dashboard shows this site's data on another site, where links into this wp-admin do not work.
+				'can_edit_posts'                       => current_user_can( 'edit_posts' ) && ! $this->is_mainwp_request(),
 				'share_link_permissions'               => self::get_share_link_permissions(),
 
 				// Localization and internationalization.
@@ -436,7 +520,9 @@ trait Admin_Helper {
 
 		global $wp_roles;
 
-		return $wp_roles->get_names();
+		// WP_Roles stores the English role names; translate_user_role() translates
+		// them the way the WordPress users screen does.
+		return array_map( 'translate_user_role', $wp_roles->get_names() );
 	}
 
 	/**
@@ -475,6 +561,30 @@ trait Admin_Helper {
 
 		burst_loader()->user_can_manage = true;
 		return true;
+	}
+
+	/**
+	 * Whether the current user may change Burst settings that apply to the
+	 * whole multisite network.
+	 *
+	 * A site administrator holds manage_burst_statistics on their own site,
+	 * the main site included, but a network setting changes every subsite, so
+	 * it needs the network capability (super admins only). is_main_site() only
+	 * decides where such a setting is shown, it is not an authorization.
+	 *
+	 * WP-CLI is allowed, as in user_can_manage(): shell access already holds
+	 * network-level trust, and `wp burst save` runs as user 0. Cron is not:
+	 * no cron task writes a network setting, and an anonymous request to
+	 * wp-cron.php must not count as a network admin.
+	 *
+	 * @return bool True on multisite for WP-CLI or a user with manage_network_options.
+	 */
+	public function user_can_manage_network(): bool {
+		if ( ! is_multisite() ) {
+			return false;
+		}
+
+		return ( defined( 'WP_CLI' ) && WP_CLI ) || current_user_can( 'manage_network_options' );
 	}
 
 	/**

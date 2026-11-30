@@ -28,4 +28,14 @@ return [
 		'title'       => __( 'Share links', 'burst-statistics' ),
 		'description' => __( 'Create secure, passwordless, read-only share links with customizable date ranges and tab permissions to share dashboard metrics with clients or team members.', 'burst-statistics' ),
 	],
+	[
+		'id'          => 'ai_crawlers',
+		'title'       => __( 'AI crawler tracking', 'burst-statistics' ),
+		'description' => __( 'Burst Pro feature, shown with sample data and an upgrade prompt in the free plugin. Track AI crawler requests through WordPress hooks and a tracking image, server access logs or Cloudflare. The image skips ordinary visitors with JavaScript enabled and supports crawlers with or without JavaScript. Daily totals combine the larger WordPress or image count for each crawler, day and page. Days with incomplete page detail keep their daily estimate. Page details are kept for 90 days; daily totals stay available. Unavailable queries show an error instead of zero activity.', 'burst-statistics' ),
+	],
+	[
+		'id'          => 'uptime_monitoring',
+		'title'       => __( 'Uptime monitoring', 'burst-statistics' ),
+		'description' => __( 'Burst checks your site from outside WordPress and emails configured addresses when it stops responding. Displays real-time status and 30-day uptime percentage in the Today dashboard block.', 'burst-statistics' ),
+	],
 ];

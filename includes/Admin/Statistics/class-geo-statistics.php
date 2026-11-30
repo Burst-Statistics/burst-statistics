@@ -26,7 +26,7 @@ class Geo_Statistics {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.5';
+	public const BUILD = '3.7.6';
 
 	/**
 	 * Register the geo hooks.
@@ -157,11 +157,11 @@ class Geo_Statistics {
 		if ( $strict ) {
 			return $metrics;
 		}
-		$metrics['country_code'] = 'Country';
-		$metrics['state_code']   = 'State';
-		$metrics['city']         = 'City';
-		$metrics['state']        = 'State';
-		$metrics['continent']    = 'Continent';
+		$metrics['country_code'] = Statistics_Allowlist::DEFAULT_CAPABILITY;
+		$metrics['state_code']   = Statistics_Allowlist::DEFAULT_CAPABILITY;
+		$metrics['city']         = Statistics_Allowlist::DEFAULT_CAPABILITY;
+		$metrics['state']        = Statistics_Allowlist::DEFAULT_CAPABILITY;
+		$metrics['continent']    = Statistics_Allowlist::DEFAULT_CAPABILITY;
 
 		return $metrics;
 	}

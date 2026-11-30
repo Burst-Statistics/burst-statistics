@@ -352,6 +352,11 @@ export const applyMockFilters = ( rows, filters, dimensions = {}) => {
 };
 
 /**
+ * Metrics the real endpoint returns as `{ value, currency }` instead of a number.
+ */
+const CURRENCY_METRICS = [ 'revenue', 'page_value', 'avg_order_value', 'monthly_recurring_revenue' ];
+
+/**
  * Build a datatable response the way `get_datatables_data()` does: one column
  * per requested metric, rows carrying the fields for those metrics.
  *
@@ -376,6 +381,11 @@ export const buildDatatable = ( rows, metrics, extra = {}) => {
 				ids.forEach( ( id ) => {
 					if ( undefined === complete[ id ]) {
 						complete[ id ] = 0;
+					}
+
+					// Currency columns render { value, currency }, as the real endpoint returns them.
+					if ( CURRENCY_METRICS.includes( id ) && 'number' === typeof complete[ id ]) {
+						complete[ id ] = { value: complete[ id ], currency: 'USD' };
 					}
 				});
 				return complete;

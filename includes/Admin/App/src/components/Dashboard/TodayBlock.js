@@ -11,6 +11,7 @@ import { BlockHeading } from '@/components/Blocks/BlockHeading';
 import { BlockContent } from '@/components/Blocks/BlockContent';
 import { useLiveVisitorsData } from '@/hooks/useLiveVisitorsData';
 import useDashboardDateRange from '@/hooks/useDashboardDateRange';
+import UptimeFooter from './UptimeFooter';
 
 function selectVisitorIcon( value ) {
 	value = parseInt( value );
@@ -93,9 +94,9 @@ const TodayBlock = () => {
 			/>
 			<BlockContent className="px-0 py-0">
 				<div className="burst-today">
-					<div className="px-2.5 py-6 md:px-5 grid w-full grid-cols-2 gap-4 bg-green-50">
+					<div className="px-2.5 py-4 md:px-5 grid w-full grid-cols-2 gap-4 bg-green-50">
 						<Tooltip content={data.live.tooltip}>
-							<div className="rounded-md flex flex-col justify-center text-center py-4 items-center flex-wrap bg-white burst-tooltip-live">
+							<div className="rounded-md flex flex-col justify-center text-center py-3 items-center flex-wrap bg-white burst-tooltip-live">
 								<Icon name={liveIcon} size="26" />
 								<h2 className="mt-1.5 font-extrabold">
 									{live}
@@ -107,7 +108,7 @@ const TodayBlock = () => {
 							</div>
 						</Tooltip>
 						<Tooltip content={data.today.tooltip}>
-							<div className="rounded-md flex flex-col justify-center text-center py-4 items-center flex-wrap bg-white burst-tooltip-today">
+							<div className="rounded-md flex flex-col justify-center text-center py-3 items-center flex-wrap bg-white burst-tooltip-today">
 								<Icon name={todayIcon} size="26" />
 								<h2 className="mt-1.5 font-extrabold">
 									{data.today.value}
@@ -125,7 +126,7 @@ const TodayBlock = () => {
 					</div>
 					<div className="w-full">
 						<Tooltip content={data.mostViewed.tooltip}>
-							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-2.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-mostviewed">
+							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-1.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-mostviewed">
 								<Icon name="winner" />
 								<p className="burst-today-list-item-text w-full mr-auto">
 									{safeDecodeURI( data.mostViewed.title )}
@@ -136,7 +137,7 @@ const TodayBlock = () => {
 							</div>
 						</Tooltip>
 						<Tooltip content={data.referrer.tooltip}>
-							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-2.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-referrer">
+							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-1.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-referrer">
 								<Icon name="referrer" />
 
 								<p className="burst-today-list-item-text w-full mr-auto overflow-x-auto scrollbar-hide">
@@ -149,7 +150,7 @@ const TodayBlock = () => {
 							</div>
 						</Tooltip>
 						<Tooltip content={data.pageviews.tooltip}>
-							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-2.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-pageviews">
+							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-1.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-pageviews">
 								<Icon name="pageviews" />
 								<p className="burst-today-list-item-text w-full mr-auto">
 									<MetricInfo metricKey="pageviews" side="top">
@@ -162,7 +163,7 @@ const TodayBlock = () => {
 							</div>
 						</Tooltip>
 						<Tooltip content={data.timeOnPage.tooltip}>
-							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-2.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-timeOnPage">
+							<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-2 py-1.5 px-2.5 md:px-6 even:bg-gray-100 burst-tooltip-timeOnPage">
 								<Icon name="time" />
 								<p className="burst-today-list-item-text w-full mr-auto">
 									<MetricInfo metricKey="time_on_page" side="top">
@@ -175,6 +176,7 @@ const TodayBlock = () => {
 							</div>
 						</Tooltip>
 					</div>
+					<UptimeFooter uptime={data?.uptime} />
 				</div>
 			</BlockContent>
 		</Block>

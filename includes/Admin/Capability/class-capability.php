@@ -1,11 +1,15 @@
 <?php
 namespace Burst\Admin\Capability;
 
+use Burst\Traits\Admin_Helper;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
 class Capability {
+	use Admin_Helper;
+
 	/**
 	 * Constructor
 	 */
@@ -36,7 +40,15 @@ class Capability {
 	}
 
 	/**
-	 * Add capability to a user
+	 * Add a Burst capability to roles, on multisite on every site when the
+	 * request may act on the whole network.
+	 *
+	 * Side effects: writes the roles option of the current site, and of every
+	 * site of the network when may_write_network_roles() allows it.
+	 *
+	 * @param string   $type            Capability type: view, manage or a type Pro adds.
+	 * @param string[] $roles           Role names that get the capability.
+	 * @param bool     $handle_subsites Whether to add it on every site of the network as well.
 	 */
 	public static function add_capability( string $type = 'view', array $roles = [ 'administrator' ], bool $handle_subsites = true ): void {
 		$possible_capabilities = ( new self() )->get_possible_capabilities();
@@ -54,7 +66,7 @@ class Capability {
 		}
 
 		// we need to add this role across subsites as well.
-		if ( $handle_subsites && is_multisite() ) {
+		if ( $handle_subsites && is_multisite() && ( new self() )->may_write_network_roles() ) {
 			$sites = get_sites();
 			if ( count( $sites ) > 0 ) {
 				foreach ( $sites as $site ) {
@@ -67,11 +79,37 @@ class Capability {
 	}
 
 	/**
-	 * When a new site is added, add our capability
+	 * Whether this request may write role capabilities on every site of the
+	 * network.
+	 *
+	 * The roles of a site belong to that site's administrator. A site
+	 * administrator who activates Burst on their own site (possible when the
+	 * network enables the Plugins menu) would otherwise grant capabilities on
+	 * sites they hold no role on, and put back capabilities another site's
+	 * administrator removed. Allowed for a network admin and WP-CLI (see
+	 * user_can_manage_network()), and when Burst is network activated: its
+	 * deferred activation and its upgrades, in cron as well, run on the next
+	 * request of whoever visits, and the grants are fixed defaults that take
+	 * nothing from the request. Cron alone is not enough: for a Burst that is
+	 * active on one site only, anyone can request that site's wp-cron.php,
+	 * and its upgrade must not write the roles of other sites.
+	 *
+	 * @return bool True when the network-wide write may run.
+	 */
+	private function may_write_network_roles(): bool {
+		return $this->user_can_manage_network() || self::is_networkwide_active();
+	}
+
+	/**
+	 * When a new site is added, add our capabilities on that site only.
+	 *
+	 * Side effects: writes the roles option of the new site.
+	 *
+	 * @param \WP_Site $site The site that was created.
 	 */
 	public function add_role_to_subsite( \WP_Site $site ): void {
 		switch_to_blog( (int) $site->blog_id );
-		self::add_capability( 'manage' );
+		self::add_capability( 'manage', [ 'administrator' ], false );
 		self::add_capability( 'view', [ 'administrator', 'editor' ], false );
 		restore_current_blog();
 	}
