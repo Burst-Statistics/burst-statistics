@@ -17,14 +17,15 @@ use PHPUnit\Framework\TestCase;
  * are ignored: only the newest referenced tag is compared.
  *
  * The registry is private, so the tag list is fetched with the CI job token.
+ * The GitLab and registry hosts come from the predefined CI_SERVER_HOST and
+ * CI_REGISTRY variables, the same ones .gitlab-ci.yml pulls the images from,
+ * so a registry hostname change on the GitLab side needs no edit here.
  * Without a token (local runs) the test is skipped; in CI a failing registry
  * request fails the test so a broken guard cannot go unnoticed.
  */
 class BurstCiImageVersionTest extends TestCase {
 
-	private const GITLAB_HOST   = 'source.updraftplus.com';
-	private const REGISTRY_HOST = 'source.updraftplus.com:5050';
-	private const IMAGE_PATH    = 'ci/playwright-e2e';
+	private const IMAGE_PATH = 'ci/playwright-e2e';
 
 	public function test_ci_image_uses_latest_playwright_image() {
 		$yml_path = dirname( __FILE__, 3 ) . '/.gitlab-ci.yml';
@@ -39,7 +40,7 @@ class BurstCiImageVersionTest extends TestCase {
 		$tags = $this->list_registry_tags();
 		if ( $tags === null ) {
 			$this->markTestSkipped(
-				'No CI_JOB_TOKEN available to list the playwright-e2e registry tags; run in CI to check the image version.'
+				'No CI_JOB_TOKEN, CI_SERVER_HOST or CI_REGISTRY available to list the playwright-e2e registry tags; run in CI to check the image version.'
 			);
 		}
 
@@ -119,12 +120,14 @@ class BurstCiImageVersionTest extends TestCase {
 	}
 
 	private function list_registry_tags(): ?array {
-		$job_token = getenv( 'CI_JOB_TOKEN' );
-		if ( ! is_string( $job_token ) || $job_token === '' ) {
+		$job_token     = $this->get_ci_variable( 'CI_JOB_TOKEN' );
+		$gitlab_host   = $this->get_ci_variable( 'CI_SERVER_HOST' );
+		$registry_host = $this->get_ci_variable( 'CI_REGISTRY' );
+		if ( $job_token === null || $gitlab_host === null || $registry_host === null ) {
 			return null;
 		}
 
-		$bearer = $this->get_registry_bearer_token( $job_token );
+		$bearer = $this->get_registry_bearer_token( $gitlab_host, $job_token );
 		if ( $bearer === null ) {
 			$this->fail(
 				'Could not authenticate against the playwright-e2e container registry with CI_JOB_TOKEN. ' .
@@ -133,7 +136,7 @@ class BurstCiImageVersionTest extends TestCase {
 		}
 
 		$response = $this->http_get(
-			'https://' . self::REGISTRY_HOST . '/v2/' . self::IMAGE_PATH . '/tags/list',
+			'https://' . $registry_host . '/v2/' . self::IMAGE_PATH . '/tags/list',
 			[ 'Authorization: Bearer ' . $bearer ]
 		);
 		if ( $response === null ) {
@@ -149,9 +152,21 @@ class BurstCiImageVersionTest extends TestCase {
 		return $tags;
 	}
 
-	private function get_registry_bearer_token( string $job_token ): ?string {
+	/**
+	 * Reads a predefined GitLab CI variable.
+	 *
+	 * @param string $name Variable name.
+	 * @return string|null The value, or null when unset or empty (local runs).
+	 */
+	private function get_ci_variable( string $name ): ?string {
+		$value = getenv( $name );
+
+		return is_string( $value ) && $value !== '' ? $value : null;
+	}
+
+	private function get_registry_bearer_token( string $gitlab_host, string $job_token ): ?string {
 		$response = $this->http_get(
-			'https://' . self::GITLAB_HOST . '/jwt/auth?service=container_registry&scope=repository:' . self::IMAGE_PATH . ':pull',
+			'https://' . $gitlab_host . '/jwt/auth?service=container_registry&scope=repository:' . self::IMAGE_PATH . ':pull',
 			[ 'Authorization: Basic ' . base64_encode( 'gitlab-ci-token:' . $job_token ) ]
 		);
 		if ( $response === null ) {
