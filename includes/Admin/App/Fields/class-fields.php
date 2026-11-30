@@ -34,7 +34,9 @@ class Fields {
 		}
 		$fields = $this->fields;
 
-		if ( is_multisite() && self::is_networkwide_active() && is_main_site() ) {
+		// Only offered to network admins: the save handler ignores fields that
+		// are not in this list, so this also decides who can change it.
+		if ( self::is_networkwide_active() && is_main_site() && $this->user_can_manage_network() ) {
 			$fields[] = [
 				'id'       => 'track_network_wide',
 				'menu_id'  => 'advanced',

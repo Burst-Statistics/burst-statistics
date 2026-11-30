@@ -1,9 +1,8 @@
 import React from 'react';
-import { __ } from '@wordpress/i18n';
 import { PluginDocumentSettingPanel } from '@wordpress/editor';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-import { EditorIcon } from './EditorIcon';
+import BurstLogo from '@/components/Common/BurstLogo';
 import { PostStatisticsPanelContent } from './PostStatisticsPanelContent';
 
 // Dedicated QueryClient instance for Gutenberg editor context
@@ -36,17 +35,15 @@ export const PostStatisticsPanel: React.FC = () => {
 				lineHeight: '1.4'
 			}}
 		>
-			<EditorIcon
-				size={ 18 }
-				strokeWidth={ 2.5 }
+			<BurstLogo
+				uFillColor="currentColor"
 				style={{
-					color: '#16a34a',
-					display: 'inline-block',
+					display: 'block',
+					height: '16px',
+					width: 'auto',
 					flexShrink: 0
 				}}
-				className="burst-panel-header-icon text-green-600 shrink-0"
 			/>
-			<span>{ __( 'Statistics', 'burst-statistics' ) }</span>
 		</span>
 	);
 
@@ -57,7 +54,10 @@ export const PostStatisticsPanel: React.FC = () => {
 			className="burst-editor-setting-panel"
 		>
 			<QueryClientProvider client={ editorQueryClient }>
-				<div className="burst font-sans text-text-black" style={{ containerType: 'inline-size' }}>
+				<div
+					className="burst font-sans text-text-black m-0! ml-0!"
+					style={{ containerType: 'inline-size', margin: 0, marginLeft: 0 }}
+				>
 					<PostStatisticsPanelContent />
 				</div>
 			</QueryClientProvider>

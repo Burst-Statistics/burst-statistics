@@ -463,7 +463,7 @@ class Frontend_Statistics {
 		}
 
 		// Attachments inherit their status, which the check on the post below resolves.
-		$statuses            = array_merge( array_values( array_filter( get_post_stati(), 'is_post_status_viewable' ) ), [ 'inherit' ] );
+		$statuses            = $this->get_publicly_viewable_post_statuses();
 		$status_placeholders = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );
 
 		global $wpdb;

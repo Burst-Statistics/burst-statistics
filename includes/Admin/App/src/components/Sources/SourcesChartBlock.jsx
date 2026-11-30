@@ -538,7 +538,7 @@ const SourcesChartBlock = ( props ) => {
 				<div>
 					<p className="text-sm text-gray-600">
 					{/* @TODO: Add bot detection block and link to it.  */}
-						{__( 'Bot traffic is excluded from sources data.' )}
+						{__( 'Bot traffic is excluded from sources data.', 'burst-statistics' )}
 					</p>
 				</div>
 			</BlockFooter>

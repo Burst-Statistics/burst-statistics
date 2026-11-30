@@ -14,13 +14,9 @@ defined( 'ABSPATH' ) || die();
 /**
  * Class Page_Url_Metric - Handles SQL generation for the 'page_url' metric.
  *
- * When the query groups on page_url and the page dictionary is ready, the
- * grouping is rewritten to the integer statistics.page_id column (positive =
- * WP post id, negative = burst_page_urls.ID for urls that resolve to no
- * post), and the display url is joined back from the dictionary. Grouping on
- * a 4-byte int instead of the varchar url is what lets the aggregation run on
- * the narrow (time, page_id, uid_id) index; url variants of one post (an old
- * slug, comment pagination) merge into one row showing the canonical url.
+ * Page grouping uses the query's whole-range read decision. Verified ranges
+ * resolve the current post through the dictionary; incomplete ranges retain
+ * legacy grouping. Both paths hydrate display URLs over grouped rows.
  */
 class Page_Url_Metric implements Metric_Handler_Interface {
 	use Database_Helper;
@@ -38,19 +34,23 @@ class Page_Url_Metric implements Metric_Handler_Interface {
 	 * @param Statistics_Query $qd The query data accumulator.
 	 */
 	public function apply( Statistics_Query $qd ): void {
-		if ( ! in_array( 'page_url', $qd->get_group_by(), true ) || ! $this->page_dictionary_ready() || $qd->status_filter_allows_404() ) {
+		$is_url_grain = ! in_array( 'page_url', $qd->get_group_by(), true ) || ! $this->page_dictionary_ready() || $qd->status_filter_allows_404();
+
+		// Both branches below expose urls, so the visibility rule applies to both.
+		$qd->exclude_non_public_pages( $is_url_grain );
+		if ( $is_url_grain && $qd->status_filter_allows_404() ) {
+			$qd->request_page_url_visibility_filter();
+		}
+
+		if ( $is_url_grain ) {
 			$qd->add_select( 'statistics.page_url AS page_url' );
 			return;
 		}
 
-		// The aggregation stays a pure covering scan over (time, page_id, uid_id):
-		// no joins and no page_url column in the SQL — a per-row dictionary
-		// join (or selecting statistics.page_url) would probe/read the wide
-		// clustered rows for every hit in range and undo the entire win. The
-		// integer page_id lands under the page_url alias; fetch() hydrates it
-		// to the display url afterwards, over only the grouped result rows.
-		$qd->add_select( 'statistics.page_id AS page_url' );
-		$qd->set_group_by_aliases( [ 'page_url' => 'statistics.page_id' ] );
+		// Keep one numeric identity per page, then hydrate only the grouped rows.
+		$identity = $qd->page_identity_sql();
+		$qd->add_select( $identity . ' AS page_url' );
+		$qd->set_group_by_aliases( [ 'page_url' => $identity ] );
 		$qd->request_page_url_hydration();
 	}
 }

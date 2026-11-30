@@ -1,3 +1,4 @@
+import { __ } from '@wordpress/i18n';
 import { useMemo, useRef, useCallback } from 'react';
 import isFunction from 'lodash/isFunction.js';
 import get from 'lodash/get.js';
@@ -581,7 +582,7 @@ const useQuantizeColorScaleLegendData = ({
 					id: unknownColor,
 					index: 0,
 					extent: [ unknownColor, unknownColor ],
-					label: 'No data',
+					label: __( 'No data', 'burst-statistics' ),
 					value: unknownColor,
 					color: unknownColor,
 					pattern: ''
@@ -650,7 +651,7 @@ const useQuantizeColorScaleLegendData = ({
 			id: unknownColor,
 			index: items.length,
 			extent: [ unknownColor, unknownColor ],
-			label: 'No data',
+			label: __( 'No data', 'burst-statistics' ),
 			value: scale( unknownColor ),
 			color: unknownColor,
 			pattern: ''

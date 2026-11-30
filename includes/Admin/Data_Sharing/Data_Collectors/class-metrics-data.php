@@ -40,6 +40,7 @@ class Metrics_Data extends Data_Collector {
 		$collected_data['ecommerce']          = $this->collect_ecommerce_metrics();
 		$collected_data['database']           = $this->collect_database_metrics();
 		$collected_data['query_stats']        = $this->collect_query_stats_metrics();
+		$collected_data['ai_crawler']         = $this->collect_ai_crawler_metrics();
 
 		return $collected_data;
 	}
@@ -88,5 +89,24 @@ class Metrics_Data extends Data_Collector {
 		$collector = new Query_Stats_Metrics();
 
 		return $collector->collect();
+	}
+
+	/**
+	 * AI crawler metrics (aggregated). AI crawler detection is a Pro feature,
+	 * so free reports it as unavailable and Pro fills in the totals.
+	 *
+	 * @return array{active_source: string, training: int, indexing: int, live_fetch: int}
+	 */
+	private function collect_ai_crawler_metrics(): array {
+		$default_metrics = [
+			'active_source' => 'none',
+			'training'      => 0,
+			'indexing'      => 0,
+			'live_fetch'    => 0,
+		];
+
+		$metrics = apply_filters( 'burst_data_sharing_ai_crawler_metrics', $default_metrics, $this->capture_data_from, $this->capture_data_to );
+
+		return is_array( $metrics ) ? $metrics : $default_metrics;
 	}
 }

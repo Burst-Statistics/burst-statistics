@@ -21,6 +21,7 @@ final class Admin_Option_Category {
 	public const LANGUAGES      = 'languages';
 	public const QUICK_WINS     = 'quick_wins';
 	public const ANOMALY        = 'anomaly';
+	public const AI_CRAWLER     = 'ai_crawler';
 
 	/** All categories. */
 	public const ALL = [
@@ -32,6 +33,7 @@ final class Admin_Option_Category {
 		self::LANGUAGES,
 		self::QUICK_WINS,
 		self::ANOMALY,
+		self::AI_CRAWLER,
 	];
 
 	/**

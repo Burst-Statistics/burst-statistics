@@ -13,6 +13,7 @@ import { BlockContent } from '@/components/Blocks/BlockContent';
 import { BlockFooter } from '@/components/Blocks/BlockFooter';
 import GoalsHeader from './GoalsHeader';
 import GoalsBlockNotice from './GoalsBlockNotice';
+import { getGoalsBlockNotice } from './getGoalsBlockNotice';
 import { getGoalsBlockView, getGoalsStatsState } from './getGoalsBlockView';
 import { useNavigate } from '@tanstack/react-router';
 import { useGoalWizardStore } from '@/store/goals/useGoalWizardStore';
@@ -169,6 +170,7 @@ const GoalsBlock = () => {
 		hasStats,
 		isStatsError
 	});
+	const notice = isGoalsLoading ? null : getGoalsBlockNotice( goals, goalId );
 	const isLoading = 'loading' === view || queries.some( ( query ) => query.isFetching );
 
 	// While loading, the block keeps its layout with placeholder values, like the Today block.
@@ -239,12 +241,15 @@ const GoalsBlock = () => {
 					</div>
 				) : (
 					<>
-						{! isGoalsLoading && <GoalsBlockNotice goals={goals} goalId={goalId} />}
-						{'empty' !== view && <>
-						<div className="px-2.5 py-5 md:px-6 grid w-full grid-cols-2 gap-4 bg-yellow-50">
-							<TodayFilterItem {...todayFilterProps} />
-							<TotalFilterItem {...totalFilterProps} />
+						<div className="relative px-2.5 py-5 md:px-6 grid w-full grid-cols-2 gap-4 bg-yellow-50">
+							{/* Under the notice the tiles are covered, so keyboard and screen reader users skip them too. */}
+							<div className="contents" inert={notice ? '' : undefined}>
+								<TodayFilterItem {...todayFilterProps} />
+								<TotalFilterItem {...totalFilterProps} />
+							</div>
+							{notice && <GoalsBlockNotice notice={notice} hasGoals={0 < goals.length} />}
 						</div>
+						{'empty' !== view && <>
 						<div className="w-full">
 							<Tooltip content={data.topPerformer?.tooltip}>
 								<div className="w-full grid justify-items-start grid-cols-auto-1fr-auto gap-4 py-2.5 px-2.5 md:px-6 even:bg-gray-100">

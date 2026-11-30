@@ -7,6 +7,7 @@ use Burst\Admin\Reports\DomainTypes\Report_Day_Of_Week;
 use Burst\Admin\Reports\DomainTypes\Report_Format;
 use Burst\Admin\Reports\DomainTypes\Report_Frequency;
 use Burst\Admin\Reports\DomainTypes\Report_Week_Of_Month;
+use Burst\Admin\Share\Services\Share_Token_Store;
 use Burst\Admin\Statistics\Statistics_Query;
 use Burst\Traits\Helper;
 use Burst\Traits\Sanitize;
@@ -496,12 +497,23 @@ class Report {
 	}
 
 	/**
-	 * Delete report
+	 * Delete the report and the share token of its story link. The token goes
+	 * first: report tokens are not listed in the share links UI, so a token
+	 * left behind could not be revoked, and the report is only deleted once its
+	 * link has stopped working.
+	 *
+	 * Side effects: writes the burst_share_tokens option and deletes the row.
+	 *
+	 * @return bool Whether the report was deleted; false when the token could not be removed.
 	 */
 	public function delete(): bool {
 		global $wpdb;
 
 		if ( empty( $this->id ) ) {
+			return false;
+		}
+
+		if ( ! Share_Token_Store::remove_report_tokens( $this->id ) ) {
 			return false;
 		}
 

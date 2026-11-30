@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { __ } from '@wordpress/i18n';
+import { __, _x } from '@wordpress/i18n';
 import RadioButtonsInput from '@/components/Inputs/RadioButtonsInput';
 import { type FilterConfig } from '@/config/filterConfig';
 
@@ -41,7 +41,7 @@ const getBooleanFilterOptions = (): Record<string, RadioOptions> => ({
 		exclude: {
 			type: 'exclude',
 			icon: 'user-check',
-			label: __( 'Active', 'burst-statistics' )
+			label: _x( 'Active', 'visitors who did not bounce', 'burst-statistics' )
 		}
 	},
 	new_visitor: {

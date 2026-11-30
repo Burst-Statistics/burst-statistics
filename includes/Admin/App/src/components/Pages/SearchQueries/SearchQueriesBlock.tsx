@@ -30,6 +30,7 @@ interface SearchQueriesAccessProps extends SearchQueriesBlockProps {
 	accessState: SearchQueriesAccessState;
 	isEnabled: boolean;
 	propertyStatus: string | null;
+	siteUrl: string;
 }
 
 /**
@@ -124,6 +125,7 @@ const SearchQueriesAccess = ({
 	accessState,
 	isEnabled,
 	propertyStatus,
+	siteUrl,
 	id,
 	pageUrl
 }: SearchQueriesAccessProps ) => {
@@ -131,7 +133,7 @@ const SearchQueriesAccess = ({
 		return <ConnectedSearchQueriesBlock id={ id } pageUrl={ pageUrl } propertyStatus={ propertyStatus } />;
 	}
 	if ( 'property' === accessState ) {
-		return <SearchQueriesPropertyState propertyStatus={ propertyStatus } className={ blockClassName } />;
+		return <SearchQueriesPropertyState propertyStatus={ propertyStatus } siteUrl={ siteUrl } className={ blockClassName } />;
 	}
 	return <SearchQueriesOverlay isEnabled={ isEnabled } className={ blockClassName } />;
 };
@@ -146,7 +148,7 @@ export const SearchQueriesBlock = ({
 	id,
 	pageUrl
 }: SearchQueriesBlockProps ) => {
-	const { status, propertyStatus } = useGSCData();
+	const { status, propertyStatus, siteUrl } = useGSCData();
 	const { getValue } = useSettingsData();
 	const { isPro } = useLicenseData();
 	const isEnabled = !! getValue( 'enable_search_console' );
@@ -161,6 +163,7 @@ export const SearchQueriesBlock = ({
 			accessState={ accessState }
 			isEnabled={ isEnabled }
 			propertyStatus={ propertyStatus }
+			siteUrl={ siteUrl }
 			id={ id }
 			pageUrl={ pageUrl }
 		/>

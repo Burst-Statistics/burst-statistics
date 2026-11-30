@@ -6,6 +6,8 @@
  */
 namespace Burst\Admin\Statistics;
 
+use Burst\Traits\Admin_Helper;
+
 defined( 'ABSPATH' ) || die();
 
 /**
@@ -22,13 +24,28 @@ defined( 'ABSPATH' ) || die();
  * focused on assembly; whitelisting/validation is a separable concern with its own filters.
  */
 class Statistics_Allowlist {
+	use Admin_Helper;
 
 	/**
-	 * Resolved allowed metrics (key => label) after strict-mode + filter hooks.
+	 * Capability of a metric that every user with access to statistics may see.
+	 */
+	public const DEFAULT_CAPABILITY = 'view_burst_statistics';
+
+	/**
+	 * Metrics the current request may select (key => capability): the declared
+	 * metrics, without the restricted ones when the request may not view sales.
 	 *
 	 * @var array<string, string>
 	 */
 	private array $allowed_metrics;
+
+	/**
+	 * Every registered metric (key => capability) after strict-mode + filter
+	 * hooks, whoever asks.
+	 *
+	 * @var array<string, string>
+	 */
+	private array $declared_metrics;
 
 	/**
 	 * Resolved allowed filter keys.
@@ -52,7 +69,13 @@ class Statistics_Allowlist {
 	private array $allowed_order_by;
 
 	/**
-	 * Full metric catalog (key => label) before strict-mode filtering.
+	 * Full metric catalog (key => capability) before strict-mode filtering.
+	 *
+	 * The value is the Burst capability a user needs to receive the metric:
+	 * DEFAULT_CAPABILITY, or view_sales_burst_statistics for ecommerce data.
+	 * It is the single place where a metric is classified:
+	 * Pro::get_sales_metrics() reads the restricted metrics from here. The
+	 * column labels live in metric_labels().
 	 *
 	 * @var array<string, string>
 	 */
@@ -86,38 +109,38 @@ class Statistics_Allowlist {
 	 */
 	public function __construct( private bool $strict ) {
 		$this->metrics_catalog = [
-			'host'                 => 'Domain',
-			'page_url'             => 'Page',
-			'referrer'             => 'Referrer',
-			'pageviews'            => 'Pageviews',
-			'co2'                  => 'CO2',
-			'page_weight'          => 'Page weight',
-			'measured_pageviews'   => 'Measured pageviews',
-			'page_weight_samples'  => 'Page weight samples',
-			'sessions'             => 'Sessions',
-			'visitors'             => 'Visitors',
-			'avg_time_on_page'     => 'Avg. time on page',
-			'avg_max_scroll'       => 'Avg. max scroll',
-			'avg_session_duration' => 'Avg. session duration',
-			'conversion_rate'      => 'Goal conv. rate',
-			'first_time_visitors'  => 'New visitors',
-			'conversions'          => 'Goal completions',
-			'goal_conversions'     => 'Goal conversions',
-			'bounces'              => 'Bounced visitors',
-			'bounce_rate'          => 'Bounce rate',
-			'device'               => 'Device',
-			'browser'              => 'Browser',
-			'platform'             => 'Platform',
-			'device_id'            => 'Device',
-			'browser_id'           => 'Browser',
-			'platform_id'          => 'Platform',
-			'count'                => 'Count',
-			'period'               => 'Period',
-			'active_time'          => 'Active time',
-			'time_on_page'         => 'Time on page',
-			'time'                 => 'Time',
-			'uid'                  => 'UID',
-			'page_id'              => 'Page ID',
+			'host'                 => self::DEFAULT_CAPABILITY,
+			'page_url'             => self::DEFAULT_CAPABILITY,
+			'referrer'             => self::DEFAULT_CAPABILITY,
+			'pageviews'            => self::DEFAULT_CAPABILITY,
+			'co2'                  => self::DEFAULT_CAPABILITY,
+			'page_weight'          => self::DEFAULT_CAPABILITY,
+			'measured_pageviews'   => self::DEFAULT_CAPABILITY,
+			'page_weight_samples'  => self::DEFAULT_CAPABILITY,
+			'sessions'             => self::DEFAULT_CAPABILITY,
+			'visitors'             => self::DEFAULT_CAPABILITY,
+			'avg_time_on_page'     => self::DEFAULT_CAPABILITY,
+			'avg_max_scroll'       => self::DEFAULT_CAPABILITY,
+			'avg_session_duration' => self::DEFAULT_CAPABILITY,
+			'conversion_rate'      => self::DEFAULT_CAPABILITY,
+			'first_time_visitors'  => self::DEFAULT_CAPABILITY,
+			'conversions'          => self::DEFAULT_CAPABILITY,
+			'goal_conversions'     => self::DEFAULT_CAPABILITY,
+			'bounces'              => self::DEFAULT_CAPABILITY,
+			'bounce_rate'          => self::DEFAULT_CAPABILITY,
+			'device'               => self::DEFAULT_CAPABILITY,
+			'browser'              => self::DEFAULT_CAPABILITY,
+			'platform'             => self::DEFAULT_CAPABILITY,
+			'device_id'            => self::DEFAULT_CAPABILITY,
+			'browser_id'           => self::DEFAULT_CAPABILITY,
+			'platform_id'          => self::DEFAULT_CAPABILITY,
+			'count'                => self::DEFAULT_CAPABILITY,
+			'period'               => self::DEFAULT_CAPABILITY,
+			'active_time'          => self::DEFAULT_CAPABILITY,
+			'time_on_page'         => self::DEFAULT_CAPABILITY,
+			'time'                 => self::DEFAULT_CAPABILITY,
+			'uid'                  => self::DEFAULT_CAPABILITY,
+			'page_id'              => self::DEFAULT_CAPABILITY,
 		];
 
 		// Order matters: order_by + group_by both derive from the allowed-metrics list.
@@ -130,7 +153,7 @@ class Statistics_Allowlist {
 	/**
 	 * Return the full metric catalog (unfiltered).
 	 *
-	 * @return array<string, string> key => label.
+	 * @return array<string, string> key => capability.
 	 */
 	public function metrics_catalog(): array {
 		return $this->metrics_catalog;
@@ -143,6 +166,37 @@ class Statistics_Allowlist {
 	 */
 	public function metrics(): array {
 		return array_keys( $this->allowed_metrics );
+	}
+
+	/**
+	 * Return the capability each registered metric declares, including the
+	 * metrics the current request may not select.
+	 *
+	 * @return array<string, string> key => capability, as registered.
+	 */
+	public function metric_capabilities(): array {
+		return $this->declared_metrics;
+	}
+
+	/**
+	 * Return the registered metrics that are not open to every user who may
+	 * view statistics.
+	 *
+	 * Every metric that does not declare DEFAULT_CAPABILITY counts, whatever
+	 * its value is. A callback on burst_allowed_metrics that sets a label or
+	 * any other value therefore restricts the metric instead of opening it.
+	 *
+	 * @return array<int, string> Metric keys.
+	 */
+	public function restricted_metrics(): array {
+		// A strict comparison per value: a callback may have set anything, and
+		// array_diff() would cast an array or object value to a string.
+		return array_keys(
+			array_filter(
+				$this->declared_metrics,
+				static fn( $capability ): bool => self::DEFAULT_CAPABILITY !== $capability
+			)
+		);
 	}
 
 	/**
@@ -243,6 +297,14 @@ class Statistics_Allowlist {
 	 * Resolve allowed metrics. In strict mode the catalog is narrowed to $strict_metric_keys
 	 * (with the `burst_allowed_metric_keys` filter giving extensions a hook). Both modes pass
 	 * through `burst_allowed_metrics` so callers can add or remove entries dynamically.
+	 *
+	 * A metric added through the filter sets the capability it needs as its value. Any
+	 * value other than DEFAULT_CAPABILITY restricts the metric to users who may view
+	 * sales, see restricted_metrics().
+	 *
+	 * The restricted metrics are left out here for a request that may not view sales.
+	 * Group_by and order_by derive from this list, so no query can select, group or
+	 * order by such a metric, whichever endpoint built the query.
 	 */
 	private function init_allowed_metrics(): void {
 		$metrics = $this->metrics_catalog;
@@ -251,7 +313,27 @@ class Statistics_Allowlist {
 			$metrics = array_intersect_key( $metrics, array_flip( $keys ) );
 		}
 
-		$this->allowed_metrics = apply_filters( 'burst_allowed_metrics', $metrics, $this->strict );
+		$this->declared_metrics = apply_filters( 'burst_allowed_metrics', $metrics, $this->strict );
+		$this->allowed_metrics  = $this->declared_metrics;
+
+		$restricted = $this->restricted_metrics();
+		if ( ! empty( $restricted ) && ! $this->may_select_restricted_metrics() ) {
+			$this->allowed_metrics = array_diff_key( $this->declared_metrics, array_flip( $restricted ) );
+		}
+	}
+
+	/**
+	 * Whether the current request may select the restricted metrics.
+	 *
+	 * A share link viewer may: a shared tab shows its sales columns by design,
+	 * and the share link's own scope is enforced per tab. Everyone else needs
+	 * the sales capability; user_can_view_sales() also passes cron, WP-CLI and
+	 * MainWP requests, which build reports for users who may view sales.
+	 *
+	 * @return bool True when restricted metrics stay in the allow-list.
+	 */
+	private function may_select_restricted_metrics(): bool {
+		return self::is_shareable_link_viewer() || $this->user_can_view_sales();
 	}
 
 	/**

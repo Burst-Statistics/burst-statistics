@@ -216,7 +216,7 @@ const MenuItemLink = ({ menuItem, linkClassName, activeClassName, isTrial, varia
 };
 
 export const MenuItemLabel = ({ menuItem, isTrial }) => (
-	<span className="inline-flex items-center gap-1.5 text-base tracking-wide">
+	<span className="inline-flex items-center gap-1.5 align-top text-base tracking-wide">
 		{menuItem.icon && '' !== menuItem.icon && (
 			<span aria-hidden="true" className="inline-flex shrink-0">
 				<Icon name={menuItem.icon} size={14} color="gray" strokeWidth={2.5} />

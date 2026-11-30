@@ -214,7 +214,71 @@ class Integrations_Settings {
 			];
 		}
 
-		return $rows;
+		return $this->group_rows_under_parent( $rows );
+	}
+
+	/**
+	 * Place every child row directly after the row of the integration it requires.
+	 *
+	 * The registry is ordered by category, so a child such as edd-recurring would
+	 * otherwise render indented under an unrelated plugin. A child whose parent has
+	 * no visible row stays at its own place in the list.
+	 *
+	 * @param array<int, array<string, mixed>> $rows Rows in registry order.
+	 * @return array<int, array<string, mixed>> Rows with children grouped under their parent.
+	 */
+	private function group_rows_under_parent( array $rows ): array {
+		$visible_slugs = array_column( $rows, 'slug' );
+		$children      = [];
+		$top_level     = [];
+
+		foreach ( $rows as $row ) {
+			$requires = $row['requires'];
+			if ( null !== $requires && $requires !== $row['slug'] && in_array( $requires, $visible_slugs, true ) ) {
+				$children[ $requires ][] = $row;
+				continue;
+			}
+
+			$top_level[] = $row;
+		}
+
+		$grouped = [];
+		foreach ( $top_level as $row ) {
+			$this->append_row_with_children( $grouped, $row, $children );
+		}
+
+		// Rows that only require each other never reach a top-level row; keep them visible.
+		foreach ( $children as $unreached ) {
+			foreach ( $unreached as $row ) {
+				$grouped[] = $row;
+			}
+		}
+
+		return $grouped;
+	}
+
+	/**
+	 * Append a row and, recursively, the rows that require it.
+	 *
+	 * Each child list is removed once it is appended, so a requirement cycle in
+	 * the registry cannot recurse forever.
+	 *
+	 * @param array<int, array<string, mixed>>                $grouped  Output list, appended to by reference.
+	 * @param array<string, mixed>                            $row      Row to append.
+	 * @param array<string, array<int, array<string, mixed>>> $children Child rows keyed by parent slug, consumed by reference.
+	 */
+	private function append_row_with_children( array &$grouped, array $row, array &$children ): void {
+		$grouped[] = $row;
+		$slug      = $row['slug'];
+		if ( ! isset( $children[ $slug ] ) ) {
+			return;
+		}
+
+		$own_children = $children[ $slug ];
+		unset( $children[ $slug ] );
+		foreach ( $own_children as $child ) {
+			$this->append_row_with_children( $grouped, $child, $children );
+		}
 	}
 
 	/**

@@ -90,8 +90,11 @@ class Tasks {
 
 	/**
 	 * Check if this task is permanently dismissed.
+	 *
+	 * @param string $task_id Task ID.
+	 * @return bool True when the task is flagged dismiss_permanently and was dismissed.
 	 */
-	private function is_dismissed_permanently( string $task_id ): bool {
+	public function is_dismissed_permanently( string $task_id ): bool {
 		$task = $this->get_task_by_id( $task_id );
 		if ( isset( $task['dismiss_permanently'] ) && $task['dismiss_permanently'] ) {
 			$permanently_dismissed = Admin_Options::get( Admin_Option_Category::TASKS, 'permanently_dismissed', [] );

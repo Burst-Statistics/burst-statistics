@@ -73,13 +73,14 @@ class Share_Routing {
 			'data/compare'                 => 'statistics',
 			'data/devicesTitleAndValue'    => 'statistics',
 			'data/devicesSubtitle'         => 'statistics',
-			'data/goals'                   => 'statistics',
 			'data/reading_engagement'      => 'engagement',
 
 			// Sources tab — the world map (country data) is free.
 			'data/geo'                     => 'sources',
 
-			// Dashboard tab (NOT shareable).
+			// Dashboard tab (NOT shareable). The goals block only exists on the
+			// dashboard and counts from the creation of a goal, not a period.
+			'data/goals'                   => 'dashboard',
 			'data/live-goals'              => 'dashboard',
 			'data/live-traffic'            => 'dashboard',
 			'data/live-visitors'           => 'dashboard',
@@ -179,9 +180,15 @@ class Share_Routing {
 	 * When a dispatched `WP_REST_Request` is available (the real REST API path),
 	 * the endpoint is resolved *exclusively* from the route WordPress actually
 	 * matched (`$request->get_route()`). This is the authoritative source: it is
-	 * the same route whose callback executes, so authorization can never desync
-	 * from execution. Attacker-controlled `rest_action` / `path` params are
-	 * ignored in this case.
+	 * the same route whose callback executes. Attacker-controlled `rest_action` /
+	 * `path` params are ignored in this case.
+	 *
+	 * The route only stays in sync with what executes when the callback also
+	 * dispatches on the route's own values. A callback that reads a route
+	 * segment with `get_param()` can be steered by a query or body parameter of
+	 * the same name, which WordPress gives precedence over the route; the
+	 * get_action and do_action handlers therefore read the action through
+	 * `App::get_requested_action()`.
 	 *
 	 * For real REST API requests where no request object is passed
 	 * (`/wp-json/burst/v1/...`), the endpoint is resolved from REQUEST_URI.
@@ -532,8 +539,10 @@ class Share_Routing {
 		$initial_state = $share_link['initial_state'] ?? [];
 
 		// If can_change_date is false, enforce the stored date_range from initial_state.
+		// An incomplete stored period is completed, so the link never falls back to the requested dates.
 		if ( ! ( $permissions['can_change_date'] ?? false ) ) {
-			$date_range = $initial_state['date_range'] ?? [];
+			$stored_range = $initial_state['date_range'] ?? [];
+			$date_range   = Share_Tokens::complete_date_range( is_array( $stored_range ) ? $stored_range : [] );
 			if ( ! $this->is_previous_period_query( $args, $date_range, $request ) ) {
 				$args = $this->apply_stored_date_range( $args, $date_range );
 			}

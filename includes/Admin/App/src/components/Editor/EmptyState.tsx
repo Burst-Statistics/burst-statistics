@@ -12,7 +12,6 @@ export const EmptyState: React.FC = () => (
 		<div className="flex h-12 w-12 items-center justify-center rounded-full bg-gray-50 mb-3">
 			<EditorIcon
 				size={ 28 }
-				strokeWidth={ 1.75 }
 				className="text-gray-400"
 			/>
 		</div>

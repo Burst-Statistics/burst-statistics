@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { createFileRoute, notFound } from '@tanstack/react-router';
 import { __ } from '@wordpress/i18n';
 import { PageHeader } from '@/components/Common/PageHeader';
@@ -12,6 +13,9 @@ import UpsellCopy from '@/components/Upsell/UpsellCopy';
 import useLicenseData from '@/hooks/useLicenseData';
 import { shouldLoadRoute } from '@/utils/helper';
 import SearchConsoleBlock from '@/components/Statistics/SearchConsoleBlock';
+
+const AICrawlersBlock = lazy( () => import( '@/components/Sources/AICrawlersBlock' ) );
+const AICrawlersUpsellBlock = lazy( () => import( '@/components/Sources/AICrawlersUpsellBlock' ) );
 
 
 export const Route = createFileRoute( '/sources' )({
@@ -60,7 +64,8 @@ function Sources() {
 	// The Sources tab is no longer gated as a whole: the world map and locations
 	// (country) data are free. The chart, top-sources and campaigns blocks remain
 	// Pro features, gated per-block: hidden in free, upsell in Pro without a
-	// valid license.
+	// valid license. AI crawlers is Pro too, but shows its upsell with sample
+	// data in free as well.
 	const { isPro, isLicenseValidFor } = useLicenseData();
 	const sourcesUnlocked = isLicenseValidFor( 'sources' );
 
@@ -122,6 +127,12 @@ function Sources() {
 
 			<ErrorBoundary>
 				<SearchConsoleBlock />
+			</ErrorBoundary>
+
+			<ErrorBoundary>
+				<Suspense fallback={ null }>
+					{ sourcesUnlocked ? <AICrawlersBlock /> : <AICrawlersUpsellBlock /> }
+				</Suspense>
 			</ErrorBoundary>
 		</>
 	);

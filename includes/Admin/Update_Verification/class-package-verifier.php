@@ -45,6 +45,23 @@ class Package_Verifier {
 	public const FIRST_SIGNED_VERSION = '3.7.5';
 
 	/**
+	 * Versions that can be signed and verified: 3.7.6, 3.7.6.1 or 3.7.6-beta.1. Shared with automation/sign-release.php.
+	 *
+	 * @var string
+	 */
+	public const VERSION_PATTERN = '/^\d{1,3}(\.\d{1,3}){1,3}(-[a-z0-9.]{1,20})?$/D';
+
+	/**
+	 * Host that serves the signed manifests at signatures/burst-pro/<version>.json.
+	 *
+	 * Only the downloads CDN: the licensing servers just redirect there, so asking them as well adds a hop and no
+	 * fallback. No filter can change it; the manifest is untrusted anyway, the signature is what counts.
+	 *
+	 * @var string
+	 */
+	public const MANIFEST_SERVER = 'https://downloads.burst-statistics.com';
+
+	/**
 	 * Trusted public keys for update verification: key_id => base64 Ed25519 public key.
 	 * No filter, option, or remote source may add to or override this list.
 	 *
@@ -85,6 +102,8 @@ class Package_Verifier {
 	/**
 	 * Fetch the signature manifest for a downloaded package and verify the package against it.
 	 *
+	 * Fails closed: when the manifest cannot be fetched or does not verify the package, the update is refused.
+	 *
 	 * Side effect: deletes the downloaded file when verification fails, so a rejected package is not left in the temp directory.
 	 *
 	 * @param string $zip_path          Absolute path to the downloaded zip file.
@@ -94,106 +113,151 @@ class Package_Verifier {
 	 * @return bool|\WP_Error True when the package is verified, WP_Error explaining the failure otherwise.
 	 */
 	public function verify_downloaded_package( string $zip_path, string $expected_version, string $installed_version = '', bool $allow_beta = false ): bool|\WP_Error {
-		$signature_data = $this->fetch_signature( $expected_version );
-		$result         = is_wp_error( $signature_data ) ? $signature_data : $this->verify( $zip_path, $signature_data, $expected_version, $installed_version, $allow_beta );
-
-		if ( is_wp_error( $result ) ) {
+		$version_error = self::check_version_format( $expected_version );
+		if ( is_wp_error( $version_error ) ) {
 			wp_delete_file( $zip_path );
-			return $result;
+			return $version_error;
 		}
 
-		return true;
+		$signature_data = $this->fetch_signature( $expected_version );
+		if ( is_wp_error( $signature_data ) ) {
+			wp_delete_file( $zip_path );
+			return $signature_data;
+		}
+
+		$result = $this->verify( $zip_path, $signature_data, $expected_version, $installed_version, $allow_beta );
+		if ( true !== $result ) {
+			wp_delete_file( $zip_path );
+		}
+
+		return $result;
 	}
 
 	/**
-	 * Fetch the signature envelope for a given version from the licensing server.
+	 * Check that an offered version is a plain version string, like 3.7.6 or 3.7.6-beta.1.
 	 *
-	 * @param string $version    The version string, e.g. '3.7.5'.
-	 * @param string $server_url Optional server URL. If empty, uses the burst_licensing_server_url filter.
+	 * The offered version comes from the licensing server's update response. It becomes part of the manifest URL
+	 * and of error messages, which the upgrader prints as HTML, so anything else is rejected without repeating it.
+	 * automation/sign-release.php accepts the same versions, so every signed version passes.
+	 *
+	 * @param string $version Offered version.
+	 * @return true|\WP_Error True for a plain version string.
+	 */
+	public static function check_version_format( string $version ): bool|\WP_Error {
+		if ( 1 === preg_match( self::VERSION_PATTERN, $version ) ) {
+			return true;
+		}
+
+		return new \WP_Error(
+			'burst_update_invalid_version',
+			__( 'The offered update version is not a valid version number, so the update package cannot be verified.', 'burst-statistics' )
+		);
+	}
+
+	/**
+	 * Fetch the signature envelope for a given version from the manifest server.
+	 *
+	 * The envelope is returned unverified: verify() decides whether it can be trusted, so a compromised server can
+	 * withhold a manifest but not forge one.
+	 *
+	 * @param string $version The version string, e.g. '3.7.5'.
 	 * @return array<string, mixed>|\WP_Error Parsed JSON envelope on success, WP_Error on failure.
 	 */
-	public function fetch_signature( string $version, string $server_url = '' ): array|\WP_Error {
-		$servers = [];
-		if ( '' !== $server_url ) {
-			$servers[] = $server_url;
-		} else {
-			/**
-			 * Filter the licensing server URL used to retrieve update signatures.
-			 *
-			 * @param string $url Default licensing server URL.
-			 */
-			$filtered_url = (string) apply_filters( 'burst_licensing_server_url', 'https://license.burst-statistics.com' );
-			if ( '' !== $filtered_url ) {
-				$servers[] = $filtered_url;
-			}
-		}
+	public function fetch_signature( string $version ): array|\WP_Error {
+		$endpoint = self::MANIFEST_SERVER . '/signatures/burst-pro/' . rawurlencode( $version ) . '.json';
 
-		// Fallback servers: the downloads CDN that serves the signed manifests, and the independent fallback relay.
-		$fallbacks = [
-			'https://downloads.burst-statistics.com',
-			'https://burst-licensing.com',
-		];
-		foreach ( $fallbacks as $fallback ) {
-			if ( ! in_array( $fallback, $servers, true ) ) {
-				$servers[] = $fallback;
-			}
-		}
-
-		$version_path = rawurlencode( $version );
-		$last_error   = null;
-
-		foreach ( $servers as $server ) {
-			$endpoint = trailingslashit( $server ) . 'signatures/burst-pro/' . $version_path . '.json';
-
-			$response = wp_remote_get(
-				$endpoint,
-				[
-					'timeout'   => 15,
-					'sslverify' => true,
-				]
-			);
-
-			if ( is_wp_error( $response ) ) {
-				$last_error = $response;
-				continue;
-			}
-
-			$response_code = (int) wp_remote_retrieve_response_code( $response );
-			if ( 200 !== $response_code ) {
-				$last_error = new \WP_Error(
-					'burst_signature_fetch_failed',
-					sprintf(
-						/* translators: %d: HTTP response code */
-						__( 'Could not fetch signature manifest (HTTP %d).', 'burst-statistics' ),
-						$response_code
-					)
-				);
-				continue;
-			}
-
-			$body = wp_remote_retrieve_body( $response );
-			/**
-			 * Decoded JSON payload from server.
-			 *
-			 * @var mixed $data Explained: json_decode returns mixed depending on input JSON.
-			 */
-			$data = json_decode( $body, true );
-			// A cached page or WAF page can answer 200 with HTML; try the next server instead of giving up.
-			if ( ! is_array( $data ) ) {
-				$last_error = new \WP_Error(
-					'burst_signature_invalid_json',
-					__( 'Signature manifest response was not valid JSON.', 'burst-statistics' )
-				);
-				continue;
-			}
-
-			return $data;
-		}
-
-		return null !== $last_error ? $last_error : new \WP_Error(
-			'burst_signature_fetch_failed',
-			__( 'Could not fetch signature manifest from any server.', 'burst-statistics' )
+		// wp_safe_remote_get() also validates every redirect target, so a compromised server cannot send each
+		// updating site to an internal address.
+		$response = wp_safe_remote_get(
+			$endpoint,
+			[
+				'timeout'   => 15,
+				'sslverify' => true,
+			]
 		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$response_code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 !== $response_code ) {
+			return new \WP_Error(
+				'burst_signature_fetch_failed',
+				sprintf(
+					/* translators: %d: HTTP response code */
+					__( 'Could not fetch signature manifest (HTTP %d).', 'burst-statistics' ),
+					$response_code
+				)
+			);
+		}
+
+		/**
+		 * Decoded JSON payload from server.
+		 *
+		 * @var mixed $data Explained: json_decode returns mixed depending on input JSON.
+		 */
+		$data = json_decode( wp_remote_retrieve_body( $response ), true );
+		if ( ! is_array( $data ) ) {
+			return new \WP_Error(
+				'burst_signature_invalid_json',
+				__( 'Signature manifest response was not valid JSON.', 'burst-statistics' )
+			);
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Remove the downloaded file from an earlier upgrader_pre_download error, so the upgrader cannot install it.
+	 *
+	 * With signature checks on, download_url() returns a "softfail" WP_Error that carries the downloaded file in its
+	 * softfail-filename data, and WP_Upgrader::run() installs that file anyway. For Burst Pro no file may reach the
+	 * upgrader without passing verify().
+	 *
+	 * Side effect: deletes that file.
+	 *
+	 * @param \WP_Error $error Error returned by an earlier upgrader_pre_download filter.
+	 * @return \WP_Error The same error code and message, without data.
+	 */
+	public static function discard_softfail_file( \WP_Error $error ): \WP_Error {
+		$file = $error->get_error_data( 'softfail-filename' );
+		if ( is_string( $file ) && '' !== $file ) {
+			wp_delete_file( $file );
+		}
+
+		return new \WP_Error( $error->get_error_code(), $error->get_error_message() );
+	}
+
+	/**
+	 * Get the local package file to verify for an upgrader_pre_download call.
+	 *
+	 * A file an earlier filter already downloaded is verified like our own download: skipping it would let any
+	 * plugin that handles downloads switch verification off.
+	 *
+	 * Side effect: downloads the package to a temporary file when no earlier filter did.
+	 *
+	 * @param mixed  $reply   Explained: the upgrader_pre_download reply of earlier filters (false, a file path, or anything else a filter returned).
+	 * @param string $package The package URL.
+	 * @return string|\WP_Error Path of the local package file.
+	 */
+	public static function get_package_file( mixed $reply, string $package ): string|\WP_Error {
+		if ( is_string( $reply ) && '' !== $reply ) {
+			return $reply;
+		}
+
+		if ( false !== $reply ) {
+			return new \WP_Error(
+				'burst_update_unexpected_reply',
+				__( 'Another plugin handled the update download in a way that cannot be verified.', 'burst-statistics' )
+			);
+		}
+
+		if ( ! function_exists( 'download_url' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+		}
+
+		return download_url( $package );
 	}
 
 	/**
@@ -327,8 +391,8 @@ class Package_Verifier {
 				sprintf(
 					/* translators: 1: manifest version, 2: expected version */
 					__( 'Manifest version %1$s does not match expected version %2$s.', 'burst-statistics' ),
-					$manifest_version,
-					$expected_version
+					esc_html( $manifest_version ),
+					esc_html( $expected_version )
 				)
 			);
 		}
@@ -339,8 +403,8 @@ class Package_Verifier {
 				sprintf(
 					/* translators: 1: manifest version, 2: installed version */
 					__( 'Manifest version %1$s is not newer than installed version %2$s.', 'burst-statistics' ),
-					$manifest_version,
-					$installed_version
+					esc_html( $manifest_version ),
+					esc_html( $installed_version )
 				)
 			);
 		}

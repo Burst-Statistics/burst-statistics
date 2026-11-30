@@ -41,11 +41,18 @@ add_filter( 'burst_products_page_id', 'burst_add_easy_digital_downloads_products
 /**
  * Handle actions when an Easy Digital Downloads order is created.
  *
- * @param int          $order_id  Payment ID.
- * @param \EDD_Payment $payment   object containing all payment data.
+ * @param int                     $order_id Payment ID.
+ * @param \EDD_Payment|false|null $payment  Object containing all payment data. EDD passes
+ *                                          edd_get_payment()'s result unchecked, which is false
+ *                                          when the payment cannot be read.
  * @phpstan-ignore-next-line
  */
-function burst_easy_digital_downloads_order_created( int $order_id, \EDD_Payment $payment ): void {
+function burst_easy_digital_downloads_order_created( int $order_id, \EDD_Payment|false|null $payment ): void {
+	/* @phpstan-ignore-next-line  */
+	if ( ! $payment instanceof \EDD_Payment ) {
+		return;
+	}
+
 	/* @phpstan-ignore-next-line  */
 	if ( 'stripe' === $payment->gateway ) {
 		// Handled in function burst_easy_digital_downloads_order_completed().
@@ -62,10 +69,17 @@ add_action( 'edd_complete_purchase', 'burst_easy_digital_downloads_order_created
 /**
  * Handle actions when an Easy Digital Downloads order is completed.
  *
- * @param \EDD\Orders\Order $order The EDD Order object.
+ * @param \EDD\Orders\Order|false|null $order The EDD Order object. EDD Stripe re-reads the order with
+ *                                            edd_get_order() and passes it unchecked, which is false
+ *                                            when the order cannot be read.
  * @phpstan-ignore-next-line
  */
-function burst_easy_digital_downloads_order_completed( Order $order ): void {
+function burst_easy_digital_downloads_order_completed( Order|false|null $order ): void {
+	/* @phpstan-ignore-next-line  */
+	if ( ! $order instanceof Order ) {
+		return;
+	}
+
 	/* @phpstan-ignore-next-line  */
 	$order_id = $order->id;
 	/* @phpstan-ignore-next-line  */

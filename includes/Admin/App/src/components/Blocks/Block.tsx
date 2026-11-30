@@ -23,6 +23,9 @@ export const Block = memo( ({ className = '', children, ...props }: BlockProps )
 				className={clsx(
 					'col-span-12 flex flex-col rounded-xl bg-white shadow-xs relative border dark:border-gray-100 border-gray-200 @container',
 					! mounted && 'min-h-52',
+
+					// Added on mount, so the entrance plays when the content arrives.
+					mounted && 'burst-block-enter',
 					className // later so should override the above
 				)}
 				{...props}

@@ -1,3 +1,5 @@
+// Must stay the first import: translations have to be registered before other modules run __() at load time.
+import '../../App/src/utils/loadChunkTranslations';
 import DashboardWidget from './components/DashboardWidget/DashboardWidget';
 import './variables.scss';
 

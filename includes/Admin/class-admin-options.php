@@ -13,14 +13,14 @@ final class Admin_Options {
 	private const OPTION_PREFIX = 'burst_admin_options_';
 
 	/**
-	 * Loaded category values, keyed by category.
+	 * Loaded category values, keyed by blog and category (see cache_key()).
 	 *
 	 * @var array<string, array<string, mixed>>
 	 */
 	private static array $options = [];
 
 	/**
-	 * Categories loaded during this request.
+	 * Categories loaded during this request, keyed like $options.
 	 *
 	 * @var array<string, bool>
 	 */
@@ -163,17 +163,31 @@ final class Admin_Options {
 	 */
 	private static function load( string $category, bool $force = false ): array {
 		$option_name = self::option_name( $category );
+		$key         = self::cache_key( $category );
 
 		if ( $force ) {
-			unset( self::$loaded[ $category ], self::$options[ $category ] );
+			unset( self::$loaded[ $key ], self::$options[ $key ] );
 			wp_cache_delete( $option_name, 'options' );
-		} elseif ( isset( self::$loaded[ $category ] ) ) {
-			return self::$options[ $category ];
+		} elseif ( isset( self::$loaded[ $key ] ) ) {
+			return self::$options[ $key ];
 		}
 
 		$options = get_option( $option_name, [] );
 		self::remember( $category, is_array( $options ) ? $options : [] );
-		return self::$options[ $category ];
+		return self::$options[ $key ];
+	}
+
+	/**
+	 * Request-cache key for a category on the current blog.
+	 *
+	 * The row is per blog, so code that loops over a network with
+	 * switch_to_blog() must not read the previous blog's cached row.
+	 *
+	 * @param string $category Category name.
+	 * @return string Cache key.
+	 */
+	private static function cache_key( string $category ): string {
+		return get_current_blog_id() . ':' . $category;
 	}
 
 	/**
@@ -201,8 +215,9 @@ final class Admin_Options {
 	 * @param array<string, mixed> $options Category values.
 	 */
 	private static function remember( string $category, array $options ): void {
-		self::$options[ $category ] = $options;
-		self::$loaded[ $category ]  = true;
+		$key                   = self::cache_key( $category );
+		self::$options[ $key ] = $options;
+		self::$loaded[ $key ]  = true;
 	}
 
 	/**

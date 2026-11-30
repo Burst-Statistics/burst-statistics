@@ -68,6 +68,9 @@ const Modal: React.FC<ModalProps> = ({
 		};
 	}, [ isOpen ]);
 
+	// The subtitle describes the dialog for screen readers. A custom header has no subtitle.
+	const hasDescription = Boolean( subtitle ) && ! customHeader;
+
 	const contentSizeClasses =
 		'full' === size ?
 			'@md:w-[calc(100%-40px)] @md:max-w-(--breakpoint-2xl) @xl:w-[calc(100%-64px)]' :
@@ -93,6 +96,9 @@ const Modal: React.FC<ModalProps> = ({
 				<Dialog.Overlay className="bg-black/50 fixed inset-0 z-modal" />
 				<Dialog.Content
 					id="burst-statistics"
+
+					// Radix links the description automatically; without one, an explicit undefined tells it there is none.
+					{...( hasDescription ? {} : { 'aria-describedby': undefined })}
 					onPointerDownOutside={( e ) => {
 						if ( isDismissingPopperRef.current ) {
 							e.preventDefault();
@@ -135,10 +141,12 @@ const Modal: React.FC<ModalProps> = ({
 									<Dialog.Title className="text-lg font-semibold text-text-black">
 										{title}
 									</Dialog.Title>
-									{subtitle && (
-										<p className="text-sm text-text-gray">
-											{subtitle}
-										</p>
+									{hasDescription && (
+										<Dialog.Description asChild>
+											<p className="text-sm text-text-gray">
+												{subtitle}
+											</p>
+										</Dialog.Description>
 									)}
 								</div>
 								<Dialog.Close asChild>
@@ -158,9 +166,10 @@ const Modal: React.FC<ModalProps> = ({
 							</>
 						)}
 					</div>
-					<Dialog.Description className="text-base text-text-black mb-6 mt-4 flex-1 overflow-y-auto overflow-x-visible min-h-0">
+					{/* A div, not the description: content holds blocks, which are not allowed in the description's <p>. */}
+					<div className="text-base text-text-black mb-6 mt-4 flex-1 overflow-y-auto overflow-x-visible min-h-0">
 						{content}
-					</Dialog.Description>
+					</div>
 					{footer && (
 						<div className="flex flex-row justify-end gap-2 shrink-0 bottom-0 bg-gray-100 pt-4 border-t border-gray-200 mx-4 px-4">
 							{footer}

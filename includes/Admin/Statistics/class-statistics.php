@@ -1,6 +1,8 @@
 <?php
 namespace Burst\Admin\Statistics;
 
+use Burst\Admin\DB_Upgrade\Page_Url_Id_Migration;
+
 defined( 'ABSPATH' ) || die();
 
 class Statistics extends Statistics_Data {
@@ -10,7 +12,7 @@ class Statistics extends Statistics_Data {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.5';
+	public const BUILD = '3.7.6';
 
 	/**
 	 * Register hooks and bootstrap metric/join registries for the free tier.
@@ -25,7 +27,7 @@ class Statistics extends Statistics_Data {
 		// Page dictionary maintenance: a slug change updates the canonical url
 		// immediately via save_post; the weekly sweep heals what save_post
 		// cannot see (permalink-structure changes, imports).
-		add_action( 'save_post', [ $this, 'sync_page_dictionary_on_save' ], 10, 2 );
+		add_action( 'save_post', [ $this, 'sync_page_dictionary_on_save' ] );
 		add_action( 'burst_weekly', [ $this, 'sweep_canonical_page_urls' ] );
 		add_action( 'burst_weekly', [ $this, 'prune_uid_dictionary' ] );
 
@@ -45,10 +47,12 @@ class Statistics extends Statistics_Data {
 	 * Database_Helper::merge_superseded_page_id_hits()) — otherwise they would
 	 * match no dictionary row at all and render without a page name.
 	 *
-	 * @param int      $post_id Post ID.
-	 * @param \WP_Post $post    Post object.
+	 * Takes the post id only: save_post can pass a null post object, and the
+	 * path lookup reads the post by id anyway.
+	 *
+	 * @param int $post_id Post ID.
 	 */
-	public function sync_page_dictionary_on_save( int $post_id, \WP_Post $post ): void {
+	public function sync_page_dictionary_on_save( int $post_id ): void {
 		if ( wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) ) {
 			return;
 		}
@@ -295,9 +299,31 @@ class Statistics extends Statistics_Data {
 	 * The uid_id indexes are not listed: they depend on the state of the uid
 	 * migration, see install_statistics_table().
 	 *
+	 * The page_url_id column and its read index are listed for a table that
+	 * does not exist yet, or once they exist. dbDelta runs on every upgrade
+	 * and would add them to an existing table with a plain ALTER and a
+	 * blocking index build; there the page dictionary migration adds them
+	 * instantly and online instead (Page_Url_Id_Migration).
+	 *
 	 * @return array<string, array{columns: string, indexes?: array<int, string[]>}>
 	 */
 	protected function get_schema_definition(): array {
+		$is_new_statistics_table = ! $this->table_exists( 'burst_statistics' );
+		// dbDelta reads a blank line as a field, so the column goes in with its line break.
+		$page_url_id_column = $is_new_statistics_table || $this->column_exists( 'burst_statistics', 'page_url_id' )
+			? "\n        `page_url_id` int unsigned NOT NULL DEFAULT 0,"
+			: '';
+		$statistics_indexes = [
+			[ 'page_url' ],
+			[ 'session_id' ],
+			[ 'time', 'session_id' ],
+			[ 'page_id', 'page_type' ],
+			[ 'page_type', 'time' ],
+		];
+		if ( $is_new_statistics_table || $this->index_exists( 'burst_statistics', $this->index_name_for_columns( Page_Url_Read_Selection::INDEX_COLUMNS ) ) ) {
+			$statistics_indexes[] = Page_Url_Read_Selection::INDEX_COLUMNS;
+		}
+
 		return [
 			'burst_statistics'          => [
 				'columns' => '
@@ -312,16 +338,10 @@ class Statistics extends Statistics_Data {
         `dwell_zones` text,
         `parameters` TEXT NOT NULL,
         `fragment` varchar(255) NOT NULL,
-        `session_id` int,
+        `session_id` int,' . $page_url_id_column . '
         PRIMARY KEY  (ID)
     ',
-				'indexes' => [
-					[ 'page_url' ],
-					[ 'session_id' ],
-					[ 'time', 'session_id' ],
-					[ 'page_id', 'page_type' ],
-					[ 'page_type', 'time' ],
-				],
+				'indexes' => $statistics_indexes,
 			],
 			'burst_uids'                => [
 				'columns'              => '
@@ -445,7 +465,11 @@ class Statistics extends Statistics_Data {
 
 		global $wpdb;
 
+		$is_new_statistics_table = ! $this->table_exists( 'burst_statistics' );
 		$this->install_schema( array_keys( $this->get_schema_definition() ) );
+		if ( $is_new_statistics_table ) {
+			( new Page_Url_Id_Migration() )->activate_for_new_table();
+		}
 
 		// Fresh installs never create the legacy uid column, so uid_id_active()
 		// derives to true for them on its own — no state to record here.

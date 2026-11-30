@@ -45,10 +45,10 @@ const InCompleteDataNotice = memo( () => {
         );
 
     const description = isCity ?
-        __( 'Region tracking is a new feature, so this data is only available for visits recorded after it was enabled.', 'burst-statistics' ) :
-        __( 'Country tracking is a new feature, so this data is only available for visits recorded after it was enabled.', 'burst-statistics' );
+        __( 'Burst started recording which region and city your visitors come from on that date, so earlier visits have no region.', 'burst-statistics' ) :
+        __( 'Burst started recording which country your visitors come from on that date, so earlier visits have no country.', 'burst-statistics' );
 
-    const learnMoreSlug = isCity ? 'new-feature-region-tracking/' : 'new-feature-country-tracking/';
+    const learnMoreSlug = isCity ? 'new-feature-region-tracking/' : 'website-traffic-by-country-is-now-free-in-burst-statistics/';
 
     return (
         <div className="absolute left-3 top-16 z-10 max-w-md">

@@ -18,8 +18,16 @@ declare module '@wordpress/editor' {
         children?: React.ReactNode;
     }
     export const PluginDocumentSettingPanel: React.ComponentType<PluginDocumentSettingPanelProps>;
-}
 
+    export interface PluginSidebarProps {
+        name: string;
+        className?: string;
+        title: string;
+        icon?: React.ReactNode | React.ComponentType<Record<string, unknown>>;
+        children?: React.ReactNode;
+    }
+    export const PluginSidebar: React.ComponentType<PluginSidebarProps>;
+}
 declare module '@wordpress/plugins' {
     export interface PluginSettings {
         render: React.ComponentType<Record<string, unknown>>;
@@ -37,4 +45,8 @@ declare module '@wordpress/data' {
     export function select( storeName: string ): unknown;
     export function dispatch( storeName: string ): unknown;
     export function subscribe( listener: () => void ): () => void;
+}
+
+declare module '@wordpress/blocks' {
+    export function parse( content: string ): unknown[];
 }

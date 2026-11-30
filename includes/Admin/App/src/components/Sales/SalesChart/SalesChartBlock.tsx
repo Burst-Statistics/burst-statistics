@@ -13,6 +13,7 @@ import { useDate } from '@/store/useDateStore';
 import { COMPARE_MODES, useCompareStore } from '@/store/useCompareStore';
 import { useSalesChartStore } from '@/store/useSalesChartStore';
 import { useForecastData } from '@/hooks/useForecastData';
+import useShareableLinkStore from '@/store/useShareableLinkStore';
 import {
 	ForecastAnnotation,
 	ForecastToggle
@@ -50,7 +51,11 @@ export function SalesChartBlock(): JSX.Element {
 	const setChartMode = useSalesChartStore( ( state ) => state.setChartMode );
 	const showComparison = useSalesChartStore( ( state ) => state.showComparison );
 	const toggleComparison = useSalesChartStore( ( state ) => state.toggleComparison );
-	const showForecast = useSalesChartStore( ( state ) => state.showForecast );
+
+	// A share link with fixed dates cannot load the forecast, also when this
+	// browser remembers the toggle as on.
+	const canViewForecast = useShareableLinkStore( ( state ) => state.userCanFilterDateRange );
+	const showForecast = useSalesChartStore( ( state ) => state.showForecast ) && canViewForecast;
 	const toggleForecast = useSalesChartStore( ( state ) => state.toggleForecast );
 
 	// While the forecast is shown, the chart pins itself to the forecast
@@ -129,7 +134,7 @@ export function SalesChartBlock(): JSX.Element {
 		0 < ( forecastData?.rows.length ?? 0 );
 
 	return (
-		<Block className="row-span-1 @lg:col-span-12 @xl:col-span-9 group/root">
+		<Block className={ `row-span-1 @lg:col-span-12 ${ canViewForecast ? '@xl:col-span-9' : '@xl:col-span-12' } group/root` }>
 			<BlockHeading
 				title={
 					<MetricInfo metricKey="sales_forecast_chart" side="bottom">
@@ -150,7 +155,7 @@ export function SalesChartBlock(): JSX.Element {
 									onClick={ toggleComparison }
 								/>
 
-								{ hasChartData && (
+								{ hasChartData && canViewForecast && (
 									<ForecastToggle
 										active={ showForecast }
 										label={ __( 'Next 12 months', 'burst-statistics' ) }

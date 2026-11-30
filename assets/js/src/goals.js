@@ -1,6 +1,6 @@
 /**
  * Goals tracking bootstrap: normalizes active/completed goal IDs and loads
- * the goals tracking script if active goals match the current page.
+ * the goals tracking script when the site has active goals.
  *
  * Concatenated into full builds; omitted from essentials builds.
  */
@@ -18,7 +18,7 @@ if (burst.goals?.completed) {
 
 // Inject goals script as a regular script tag to avoid CORS issues in headless setups.
 // Dynamic import() enforces CORS; a script tag does not.
-if (burst.goals?.active?.some(goal => !goal.page_url || goal.page_url === '' || goal.page_url === burst.options.pageUrl)) {
+if (burst.goals?.active?.length) {
   const script = document.createElement('script');
   script.id = 'burst-goals-js';
   script.async = true;

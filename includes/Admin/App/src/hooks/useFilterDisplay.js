@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFilters } from '@/hooks/useFilters';
 import { useInsightsStore } from '../store/useInsightsStore';
 import useFiltersData from '@/hooks/useFiltersData';
-import { __, sprintf } from '@wordpress/i18n';
+import { __, _x, sprintf } from '@wordpress/i18n';
 import { formatDuration } from '@/utils/formatting';
 import { getFilterOperator, isExcluding, splitFilterValues } from '@/config/filterConfig';
 import { isPerPageRoute } from '@/utils/routeUtils';
@@ -136,7 +136,7 @@ export const useFilterDisplay = ( reportBlockIndex ) => {
 		case 'bounces':
 			return 'include' === value ?
 				__( 'Bounced', 'burst-statistics' ) :
-				__( 'Active', 'burst-statistics' );
+				_x( 'Active', 'visitors who did not bounce', 'burst-statistics' );
 
 		case 'new_visitor':
 			return 'include' === value ?

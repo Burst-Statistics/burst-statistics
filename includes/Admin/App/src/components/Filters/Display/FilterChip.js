@@ -1,8 +1,8 @@
 import { clsx } from 'clsx';
 import Icon from '../../../utils/Icon';
 import { safeDecodeURI } from '../../../utils/lib';
-import { __ } from '@wordpress/i18n';
-import { buildCountLabel, FILTER_OPERATOR_LABELS } from '@/config/filterConfig';
+import { __, _x, sprintf } from '@wordpress/i18n';
+import { buildCountLabel, formatFilterCondition, FILTER_OPERATOR_LABELS } from '@/config/filterConfig';
 import Tooltip from '@/components/Common/Tooltip';
 
 /**
@@ -77,21 +77,25 @@ const FilterChip = ({
 	const iconSize = smallLabels ? 14 : 16;
 
 	/**
-	 * Resolves the chip's value label: a single display value, two values
-	 * joined by "or", or a collapsed count badge for 3+ values.
+	 * Resolves the chip's condition as one translated sentence: a single
+	 * display value, two values joined by "or", or a count badge for 3+ values.
 	 *
-	 * @return {string} The formatted value label.
+	 * @return {string} The formatted condition, e.g. "is google.com".
 	 */
-	const getValueLabel = () => {
+	const getConditionLabel = () => {
 		if ( isTwoValues ) {
-			return `${ safeDecodeURI( filter.values[0].display ) } ${ __( 'or', 'burst-statistics' ) } ${ safeDecodeURI( filter.values[1].display ) }`;
+			return formatFilterCondition(
+				filter.isExcluded ? 'is-not' : 'is',
+				[ safeDecodeURI( filter.values[0].display ), safeDecodeURI( filter.values[1].display ) ]
+			);
 		}
 
+		const operator = filter.operator in FILTER_OPERATOR_LABELS ? filter.operator : 'is';
 		if ( isMultiValue ) {
-			return buildCountLabel( filter.config, filter.values.length );
+			return formatFilterCondition( operator, [ buildCountLabel( filter.config, filter.values.length ) ]);
 		}
 
-		return safeDecodeURI( filter.displayValue );
+		return formatFilterCondition( operator, [ safeDecodeURI( filter.displayValue ) ]);
 	};
 
 	// Styled after the DateRange trigger (burst-date-button).
@@ -165,7 +169,13 @@ const FilterChip = ({
 		return (
 			<div className="flex flex-col gap-2">
 				<p className="font-medium text-text-black">
-					{ filter.config.label } { operatorLabel }
+					{ sprintf(
+
+						/* translators: 1: filter name, e.g. "Device", 2: operator, e.g. "is not". */
+						_x( '%1$s %2$s', 'filter tooltip heading: filter name and operator', 'burst-statistics' ),
+						filter.config.label,
+						operatorLabel
+					) }
 				</p>
 				<ul className="flex max-h-48 flex-col gap-0.5 overflow-y-auto">
 					{ filter.values.map( ( item ) => (
@@ -208,8 +218,7 @@ const FilterChip = ({
 				</span>
 				<span className={clsx( 'flex w-full items-center gap-1 text-left font-medium text-text-gray', smallLabels ? 'text-xs' : 'text-sm' )}>
 					<span>
-						{operatorLabel}{' '}
-						{getValueLabel()}
+						{getConditionLabel()}
 					</span>
 				</span>
 			</span>

@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+// How far outside the viewport an element still counts as in view.
+const ROOT_MARGIN = 200;
 
 /**
  * Defer mounting until the element is (nearly) in the viewport, or until a
@@ -13,6 +16,16 @@ import { useEffect, useRef, useState } from 'react';
 export const useDeferredMount = ( graceMs = 3000 ) => {
 	const ref = useRef<HTMLDivElement | null>( null );
 	const [ mounted, setMounted ] = useState( false );
+
+	// An element already in view mounts before the first paint. Waiting for
+	// the observer would paint it empty first, and its content then pushes
+	// the blocks below it down.
+	useLayoutEffect( () => {
+		const rect = ref.current?.getBoundingClientRect();
+		if ( rect && rect.top < window.innerHeight + ROOT_MARGIN && rect.bottom > -ROOT_MARGIN ) {
+			setMounted( true );
+		}
+	}, []);
 
 	useEffect( () => {
 		if ( mounted ) {
@@ -29,7 +42,7 @@ export const useDeferredMount = ( graceMs = 3000 ) => {
 					setMounted( true );
 				}
 			},
-			{ rootMargin: '200px' }
+			{ rootMargin: `${ ROOT_MARGIN }px` }
 		);
 		observer.observe( el );
 		const timer = window.setTimeout( () => setMounted( true ), graceMs );

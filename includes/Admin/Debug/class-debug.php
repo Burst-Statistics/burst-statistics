@@ -24,7 +24,12 @@ class Debug {
 
 	/**
 	 * Options that never belong in a pasted Site Health export: the tokens
-	 * grant access to the statistics, so they are dropped whole.
+	 * grant access to the statistics, so they are dropped whole. So are the
+	 * options that hold the plain license key:
+	 * - burst_license_parameters: the body of a failed license request, kept
+	 *   until the next request succeeds.
+	 * - burst_auto_installed_license: the key WP-CLI hands to the first
+	 *   license check; on a single site a site option is an ordinary option.
 	 *
 	 * @var string[]
 	 */
@@ -32,6 +37,41 @@ class Debug {
 		'burst_buffer_dir_token',
 		'burst_gsc_tokens',
 		'burst_share_tokens',
+		'burst_ai_crawler_cf_token',
+		'burst_uptime_token',
+		'burst_license_parameters',
+		'burst_auto_installed_license',
+	];
+
+	/**
+	 * Transients that hold a credential in their value or their name, matched
+	 * on the start of the name after '_transient_'. They never reach the export:
+	 * - burst_mainwp_app_token_<user id>: an Application Password of an administrator.
+	 * - burst_shared_link_request_count_<token>: the share token is in the name.
+	 * - burst_gsc_connect: the PKCE code_verifier and single-use nonce of a
+	 *   pending Search Console connect.
+	 *
+	 * @var string[]
+	 */
+	private const REDACTED_TRANSIENT_PREFIXES = [
+		'burst_mainwp_app_token',
+		'burst_shared_link_request_count',
+		'burst_gsc_connect',
+	];
+
+	/**
+	 * Options holding the random directory names under uploads/burst/. The
+	 * directories are only protected by being unguessable, so the names are
+	 * masked wherever they show up in the export: as option values, inside
+	 * file paths in options and transients, and in debug log lines.
+	 *
+	 * @var string[]
+	 */
+	private const UPLOAD_DIR_TOKEN_OPTIONS = [
+		'burst_archive_dir',
+		'burst_buffer_dir_token',
+		'burst_export_dir_hash',
+		'burst_maxmind_dir',
 	];
 
 
@@ -74,6 +114,7 @@ class Debug {
 		unset( $settings['slack_webhook_url'] );
 		// Email addresses are personal data and stay out of a pasted Site Health export.
 		unset( $settings['alert_email_recipients'] );
+		unset( $settings['uptime_email_recipients'] );
 
 		// WordPress burst options. Get all options that start with 'burst_'.
 		$wp_options = $wpdb->get_results( $wpdb->prepare( "SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'burst_' ) . '%' ), ARRAY_A );
@@ -90,9 +131,7 @@ class Debug {
 			)
 		);
 		$burst_transients = wp_list_pluck( $burst_transients, 'option_value', 'option_name' );
-		// Holds the in-flight PKCE code_verifier and single-use nonce while a
-		// Search Console connect is pending; exporting it mid-flow leaks both.
-		unset( $burst_transients['_transient_burst_gsc_connect'] );
+		$burst_transients = $this->redact_transients( $burst_transients );
 		$burst_transients = $this->format_array_as_string( $burst_transients );
 
 		$debug_log_lines = $this->get_burst_debug_log_lines();
@@ -164,10 +203,68 @@ class Debug {
 
 		$info['burst_debug'] = [
 			'label'  => __( 'Burst Debug Information', 'burst-statistics' ),
-			'fields' => apply_filters( 'burst_debug_fields', $fields ),
+			'fields' => $this->mask_upload_dir_tokens_in_fields( apply_filters( 'burst_debug_fields', $fields ) ),
 		];
 
 		return $info;
+	}
+
+	/**
+	 * The random directory names currently stored for uploads/burst/.
+	 *
+	 * Only well-formed 32-character hex names are returned, so an empty or
+	 * corrupt option never turns into a replacement that mangles the export.
+	 *
+	 * @return string[]
+	 */
+	private function upload_dir_tokens(): array {
+		$tokens = [];
+		foreach ( self::UPLOAD_DIR_TOKEN_OPTIONS as $option_name ) {
+			$token = (string) get_option( $option_name, '' );
+			if ( 1 === preg_match( '/^[a-f0-9]{32}$/', $token ) ) {
+				$tokens[] = $token;
+			}
+		}
+		return $tokens;
+	}
+
+	/**
+	 * Replace the random directory names in a string with ****.
+	 *
+	 * The known names are replaced anywhere, the pattern catches a 32-hex
+	 * directory below uploads/burst/ whose option is gone (legacy paths).
+	 *
+	 * @param string   $text   Text that may contain a directory name.
+	 * @param string[] $tokens Directory names from upload_dir_tokens().
+	 * @return string The text with every directory name masked.
+	 */
+	private function mask_upload_dir_tokens( string $text, array $tokens ): string {
+		if ( ! empty( $tokens ) ) {
+			$text = str_replace( $tokens, '****', $text );
+		}
+		return (string) preg_replace( '#([\\\\/]burst[\\\\/](?:[a-z0-9_-]+[\\\\/])?)[a-f0-9]{32}(?=[\\\\/])#i', '$1****', $text );
+	}
+
+	/**
+	 * Mask the random directory names in every string of the Site Health fields.
+	 *
+	 * Runs on the filtered fields, so values added through burst_debug_fields
+	 * are masked too.
+	 *
+	 * @param array<string, mixed> $fields Site Health fields of the Burst section.
+	 * @return array<string, mixed> The fields with every directory name masked.
+	 */
+	private function mask_upload_dir_tokens_in_fields( array $fields ): array {
+		$tokens = $this->upload_dir_tokens();
+		array_walk_recursive(
+			$fields,
+			function ( &$value ) use ( $tokens ): void {
+				if ( is_string( $value ) ) {
+					$value = $this->mask_upload_dir_tokens( $value, $tokens );
+				}
+			}
+		);
+		return $fields;
 	}
 
 	/**
@@ -437,27 +534,21 @@ class Debug {
 		}
 
 		$file   = (string) get_option( 'burst_geo_ip_file' );
-		$folder = (string) get_option( 'burst_maxmind_dir', '' );
+		$tokens = $this->upload_dir_tokens();
 
 		if ( '' === $file ) {
 			$info = [ __( 'File', 'burst-statistics' ) => __( 'No Geo IP file set', 'burst-statistics' ) ];
 		} else {
-			$exists      = file_exists( $file );
-			$masked_file = '' !== $folder
-				? str_replace( [ '/' . $folder . '/', '\\' . $folder . '\\' ], [ '/****/', '\\****\\' ], $file )
-				: (string) preg_replace( '#[\\\\/]burst[\\\\/][a-f0-9]{32}[\\\\/]#', '/burst/****/', $file );
-			$info        = [
-				__( 'File', 'burst-statistics' )        => $masked_file,
+			$exists = file_exists( $file );
+			$info   = [
+				__( 'File', 'burst-statistics' )        => $this->mask_upload_dir_tokens( $file, $tokens ),
 				__( 'File exists', 'burst-statistics' ) => $exists ? 'true' : 'false',
 				__( 'File size', 'burst-statistics' )   => $exists ? size_format( (int) filesize( $file ) ) : '-',
 			];
 		}
 
 		$last_update  = (int) get_option( 'burst_last_update_geo_ip' );
-		$import_error = (string) get_option( 'burst_geo_ip_import_error' );
-		if ( '' !== $import_error && '' !== $folder ) {
-			$import_error = str_replace( [ '/' . $folder . '/', '\\' . $folder . '\\', $folder ], [ '/****/', '\\****\\', '****' ], $import_error );
-		}
+		$import_error = $this->mask_upload_dir_tokens( (string) get_option( 'burst_geo_ip_import_error' ), $tokens );
 
 		$info[ __( 'Last update', 'burst-statistics' ) ]      = $last_update > 0 ? wp_date( DATE_ATOM, $last_update ) : __( 'Never', 'burst-statistics' );
 		$info[ __( 'Import error', 'burst-statistics' ) ]     = '' !== $import_error ? $import_error : __( 'None', 'burst-statistics' );
@@ -633,9 +724,31 @@ class Debug {
 	 */
 	private function redacted_option_keys(): array {
 		return [
-			Admin_Options::option_name( Admin_Option_Category::NOTIFICATIONS ) => [ 'slack_webhook_url' ],
+			Admin_Options::option_name( Admin_Option_Category::NOTIFICATIONS ) => [ 'slack_webhook_url', 'uptime_status' ],
 			Admin_Options::option_name( Admin_Option_Category::CORE ) => [ 'viewport_offset' ],
 		];
+	}
+
+	/**
+	 * Drop the transients that carry a credential before they are formatted.
+	 *
+	 * The export reads the transient rows straight from the options table, so
+	 * an expired row that core has not cleaned up yet would be exported too.
+	 *
+	 * @param array<string, mixed> $transients Raw transient values keyed by option name.
+	 * @return array<string, mixed> The transients that are safe to export.
+	 */
+	private function redact_transients( array $transients ): array {
+		foreach ( array_keys( $transients ) as $option_name ) {
+			foreach ( self::REDACTED_TRANSIENT_PREFIXES as $prefix ) {
+				if ( str_starts_with( (string) $option_name, '_transient_' . $prefix ) ) {
+					unset( $transients[ $option_name ] );
+					break;
+				}
+			}
+		}
+
+		return $transients;
 	}
 
 	/**

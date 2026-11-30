@@ -1,4 +1,5 @@
 import { __ } from '@wordpress/i18n';
+import { getNoPropertyMessage } from '@/utils/searchConsoleMessages';
 import useGSCData, { type GSCPropertyStatus } from '@/hooks/useGSCData';
 import useSettingsData from '@/hooks/useSettingsData';
 import DataTableBlock from '@/components/Statistics/DataTableBlock';
@@ -11,9 +12,10 @@ import { isTourActive } from '@/store/useTourStore';
 
 interface ConnectedSearchConsoleBlockProps {
 	propertyStatus: GSCPropertyStatus | null;
+	siteUrl: string;
 }
 
-const ConnectedSearchConsoleBlock = ({ propertyStatus }: ConnectedSearchConsoleBlockProps ): JSX.Element => {
+const ConnectedSearchConsoleBlock = ({ propertyStatus, siteUrl }: ConnectedSearchConsoleBlockProps ): JSX.Element => {
 	if ( 'matched' === propertyStatus || 'paused' === propertyStatus ) {
 		return (
 			<DataTableBlock allowedConfigs={[ 'search_console' ]} id="search_console" />
@@ -21,7 +23,7 @@ const ConnectedSearchConsoleBlock = ({ propertyStatus }: ConnectedSearchConsoleB
 	}
 
 	const message = 'none' === propertyStatus ?
-		__( 'No Search Console property contains this site. Add a URL-prefix property in Search Console, then Burst will retry automatically.', 'burst-statistics' ) :
+		getNoPropertyMessage( siteUrl ) :
 		__( 'Checking your Google Search Console properties…', 'burst-statistics' );
 
 	return (
@@ -48,7 +50,7 @@ const ConnectedSearchConsoleBlock = ({ propertyStatus }: ConnectedSearchConsoleB
  * @return {JSX.Element} The rendered block.
  */
 const SearchConsoleBlock = (): JSX.Element => {
-	const { status, propertyStatus } = useGSCData();
+	const { status, propertyStatus, siteUrl } = useGSCData();
 	const { getValue } = useSettingsData();
 	const enabled = ! ! getValue( 'enable_search_console' );
 	const tourActive = isTourActive();
@@ -64,7 +66,7 @@ const SearchConsoleBlock = (): JSX.Element => {
 	if ( 'connected' === status ) {
 		return (
 			<div data-tour="search-console-block" className="col-span-12 row-span-2 @xl:col-span-6 flex flex-col">
-				<ConnectedSearchConsoleBlock propertyStatus={ propertyStatus } />
+				<ConnectedSearchConsoleBlock propertyStatus={ propertyStatus } siteUrl={ siteUrl } />
 			</div>
 		);
 	}

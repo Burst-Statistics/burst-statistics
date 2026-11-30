@@ -61,13 +61,16 @@ class Cron {
 	}
 
 	/**
-	 * Check if the cron has run the last 24 hours
+	 * Check if the cron has run within the specified threshold.
+	 *
+	 * @param int $threshold Max seconds since last cron hit. Defaults to 24 hours.
+	 * @return bool True if cron was active within the threshold.
 	 */
-	public static function is_cron_active(): bool {
+	public static function is_cron_active( int $threshold = DAY_IN_SECONDS ): bool {
 		$now           = time();
 		$last_cron_hit = get_option( 'burst_last_cron_hit', 0 );
 		$diff          = $now - $last_cron_hit;
-		return $diff <= DAY_IN_SECONDS;
+		return $diff <= $threshold;
 	}
 
 	/**

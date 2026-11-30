@@ -32,6 +32,14 @@ class Tracking {
 	private ?Events $events_handler  = null;
 
 	/**
+	 * The goal columns the tracker script reads to match a goal on a page.
+	 *
+	 * Everything else in a goal row (title, hook, the page an element was
+	 * picked on) is for the dashboard and stays out of the public page source.
+	 */
+	private const FRONTEND_GOAL_COLUMNS = [ 'ID', 'type', 'url', 'selector', 'page_id' ];
+
+	/**
 	 * Maximum number of completed goals accepted from a single hit.
 	 *
 	 * A real page view completes only a handful of goals; the cap bounds the
@@ -237,19 +245,12 @@ class Tracking {
 		);
 		$statistic = $sanitized_data;
 
-		$destructured    = $this->sanitize_url( $statistic['host'] );
-		$host            = $destructured['host'] ?? '';
-		$normalized_host = preg_replace( '/^www\./i', '', $host );
-		$is_multi_domain = get_option( 'burst_is_multi_domain' );
-
-		if ( ! $is_multi_domain ) {
-			$first_domain = get_option( 'burst_first_domain' );
-			if ( empty( $first_domain ) ) {
-				update_option( 'burst_is_multi_domain', false );
-				update_option( 'burst_first_domain', $normalized_host, true );
-			} elseif ( $first_domain !== $normalized_host ) {
-				update_option( 'burst_is_multi_domain', true );
-			}
+		$destructured = $this->sanitize_url( $statistic['host'] );
+		$host         = $destructured['host'] ?? '';
+		// Only new pageviews count: the updates of one pageview would otherwise
+		// add up to the threshold on their own.
+		if ( 'create' === $hit_type ) {
+			( new Multi_Domain_Detector() )->observe( $host, $hit_time );
 		}
 
 		if ( $this->get_option_bool( 'filtering_by_domain' ) ) {
@@ -307,7 +308,13 @@ class Tracking {
 
 		if ( 'create' === $hit_type ) {
 			$page_id = (int) ( $statistic['page_id'] ?? 0 );
-			if ( $page_id >= 0
+			if ( $this->page_url_id_writes_ready() ) {
+				$identifiers              = $this->resolve_page_identifiers( (string) ( $statistic['page_url'] ?? '' ), $page_id );
+				$statistic['page_url_id'] = $identifiers['page_url_id'];
+				if ( $page_id >= 0 && ( $statistic['page_type'] ?? '' ) !== '404' ) {
+					$statistic['page_id'] = $identifiers['page_id'];
+				}
+			} elseif ( $page_id >= 0
 				&& ( $statistic['page_type'] ?? '' ) !== '404'
 				&& '' !== (string) ( $statistic['page_url'] ?? '' ) ) {
 				$statistic['page_id'] = $this->resolve_page_id( (string) $statistic['page_url'], $page_id );
@@ -1075,6 +1082,15 @@ class Tracking {
 		$missing = [];
 
 		foreach ( $page_urls as $url ) {
+			if ( $this->page_url_id_writes_ready() ) {
+				$pair = self::$page_identifiers_cache[ $blog_id ][ self::db_cache_generation() ][ $url ] ?? wp_cache_get( $this->page_identifiers_cache_key( $url ), 'burst' );
+				if ( is_array( $pair ) && isset( $pair['page_id'], $pair['page_url_id'] ) ) {
+					self::$page_identifiers_cache[ $blog_id ][ self::db_cache_generation() ][ $url ] = $pair;
+				} else {
+					$missing[] = $url;
+				}
+				continue;
+			}
 			if ( ! isset( self::$page_dictionary_cache[ $blog_id ][ $url ] ) ) {
 				$cached = wp_cache_get( $this->page_id_cache_key( $url ), 'burst' );
 				if ( false !== $cached ) {
@@ -1109,6 +1125,7 @@ class Tracking {
 			self::$page_dictionary_cache[ $blog_id ][ $url ] = $known;
 			$found_urls[ $url ]                              = true;
 			wp_cache_set( $this->page_id_cache_key( $url ), $known, 'burst', 300 );
+			$this->cache_page_identifiers( $url, $known, $id );
 		}
 
 		$to_insert = array_values( array_diff( $missing, array_keys( $found_urls ) ) );
@@ -1145,6 +1162,7 @@ class Tracking {
 			$known   = $page_id > 0 ? $page_id : -$id;
 			self::$page_dictionary_cache[ $blog_id ][ $url ] = $known;
 			wp_cache_set( $this->page_id_cache_key( $url ), $known, 'burst', 300 );
+			$this->cache_page_identifiers( $url, $known, $id );
 		}
 	}
 
@@ -1313,16 +1331,21 @@ class Tracking {
 			'session_id',
 		];
 
+		$write_page_url_id = $this->page_url_id_writes_ready();
+		if ( $write_page_url_id ) {
+			$columns[] = 'page_url_id';
+		}
+
 		$row_placeholders = [];
 		$values           = [];
 		$max_time         = 0;
 
 		foreach ( $statistics as $stat ) {
-			$t                  = (int) ( $stat['time'] ?? time() );
-			$max_time           = max( $max_time, $t );
-			$has_dwell          = ! empty( $stat['dwell_zones'] );
-			$dwell_placeholder  = $has_dwell ? '%s' : 'NULL';
-			$row_placeholders[] = "(%s, %d, %s, %d, %d, %d, %d, {$dwell_placeholder}, %s, %s, %d)";
+			$t                 = (int) ( $stat['time'] ?? time() );
+			$max_time          = max( $max_time, $t );
+			$has_dwell         = ! empty( $stat['dwell_zones'] );
+			$dwell_placeholder = $has_dwell ? '%s' : 'NULL';
+			$row_placeholder   = "(%s, %d, %s, %d, %d, %d, %d, {$dwell_placeholder}, %s, %s, %d";
 
 			$values[] = (string) ( $stat['page_url'] ?? '' );
 			$values[] = (int) ( $stat['page_id'] ?? 0 );
@@ -1337,6 +1360,11 @@ class Tracking {
 			$values[] = (string) ( $stat['parameters'] ?? '' );
 			$values[] = (string) ( $stat['fragment'] ?? '' );
 			$values[] = (int) ( $stat['session_id'] ?? 0 );
+			if ( $write_page_url_id ) {
+				$row_placeholder .= ', %d';
+				$values[]         = (int) ( $stat['page_url_id'] ?? 0 );
+			}
+			$row_placeholders[] = $row_placeholder . ')';
 		}
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared
@@ -1950,11 +1978,11 @@ class Tracking {
 	 *     tracking: array{
 	 *         isInitialHit: bool,
 	 *         lastUpdateTimestamp: int,
-	 *         beacon_url: string
+	 *         beacon_url: string,
+	 *         rest_url: string
 	 *     },
 	 *     options: array{
 	 *         cookieless: int,
-	 *         pageUrl: string,
 	 *         beacon_enabled: int,
 	 *         do_not_track: int,
 	 *         enable_turbo_mode: int,
@@ -1988,11 +2016,16 @@ class Tracking {
 					'currentUrl'          => null,
 					'beacon_url'          => self::get_beacon_url(),
 					'ajaxUrl'             => admin_url( 'admin-ajax.php' ),
+					// The tracker posts here with plain fetch, so it does not need wp-api-fetch.
+					// The URL is baked into the combined script, which cron also writes, so it is
+					// root-relative: in cron home_url() can return http on an https site, and the
+					// browser blocks an http hit as mixed content. The ?rest_route= form resolves
+					// with every permalink setting, so a permalink change does not break it either.
+					'rest_url'            => add_query_arg( 'rest_route', '/burst/v1/track', home_url( '/', 'relative' ) ),
 				],
 				'options'  => [
 					'privacy_level'                => $this->get_option( 'privacy_level', 'cookie' ),
 					'cookieless'                   => ( $this->get_option( 'privacy_level', 'cookie' ) !== 'cookie' ) ? 1 : 0,
-					'pageUrl'                      => get_permalink(),
 					'beacon_enabled'               => (int) $this->beacon_enabled(),
 					'do_not_track'                 => $this->get_option_int( 'enable_do_not_track' ),
 					'enable_turbo_mode'            => $this->get_option_int( 'enable_turbo_mode' ),
@@ -2012,7 +2045,7 @@ class Tracking {
 				'goals'    => [
 					'completed' => [],
 					'scriptUrl' => apply_filters( 'burst_goals_script_url', BURST_URL . 'assets/js/build/burst-goals.js?v=' . $script_version ),
-					'active'    => $this->is_feature_enabled( 'goals' ) ? $this->get_active_goals( [ 'clicks', 'views' ] ) : [],
+					'active'    => $this->is_feature_enabled( 'goals' ) ? $this->get_frontend_goals() : [],
 				],
 				'cache'    => [
 					'uid'          => null,
@@ -2127,6 +2160,42 @@ class Tracking {
 		return $filtered;
 	}
 
+	/**
+	 * Get the active click and view goals as the tracker script receives them.
+	 *
+	 * The result is printed in the source of every public page and baked into
+	 * the combined tracking script, so anyone can read it. It therefore holds
+	 * only the columns the script matches on, and leaves out a goal bound to a
+	 * post visitors cannot view: the url of such a goal is that post's path.
+	 *
+	 * @return array<int, array<string, mixed>> Goals reduced to FRONTEND_GOAL_COLUMNS.
+	 */
+	public function get_frontend_goals(): array {
+		$goals    = $this->get_active_goals( [ 'clicks', 'views' ] );
+		$post_ids = [];
+		foreach ( $goals as $goal ) {
+			$post_id = absint( $goal['page_id'] ?? 0 );
+			if ( $post_id > 0 ) {
+				$post_ids[ $post_id ] = $post_id;
+			}
+		}
+		if ( ! empty( $post_ids ) ) {
+			// One query for the existing posts that are not cached yet, instead of one per goal.
+			_prime_post_caches( array_values( $post_ids ), false, false );
+		}
+
+		$columns        = array_flip( self::FRONTEND_GOAL_COLUMNS );
+		$frontend_goals = [];
+		foreach ( $goals as $goal ) {
+			if ( $this->is_non_public_post( absint( $goal['page_id'] ?? 0 ) ) ) {
+				continue;
+			}
+			$frontend_goals[] = array_intersect_key( $goal, $columns );
+		}
+
+		return $frontend_goals;
+	}
+
 
 	/**
 	 * Checks if a specified goal is completed based on the provided page URL.
@@ -2183,6 +2252,15 @@ class Tracking {
 	 * @return array<int> List of completed goal IDs.
 	 */
 	public function get_completed_goals( array $completed_client_goals, string $page_url, int $page_id = 0 ): array {
+		// The hit payload is client-asserted: keep only ids of active goals of
+		// the types the browser completes (clicks and views), so a hand-made hit
+		// cannot record inactive, server-side or non-existent goals.
+		// Reads the request-memoized active goals list, so this adds no query.
+		if ( ! empty( $completed_client_goals ) ) {
+			$client_goal_ids        = array_map( 'intval', array_column( $this->get_active_goals( [ 'clicks', 'views' ] ), 'ID' ) );
+			$completed_client_goals = array_values( array_intersect( array_map( 'intval', $completed_client_goals ), $client_goal_ids ) );
+		}
+
 		$completed_server_goals = [];
 		$server_goals           = $this->get_active_goals( [ 'visits' ] );
 		// if server side goals exist.
