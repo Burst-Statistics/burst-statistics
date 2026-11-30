@@ -28,6 +28,6 @@
   },
   "homepage": "https://github.com/Burst-Statistics/burst#readme",
   "devDependencies": {
-    "@playwright/test": "1.52.0"
+    "@playwright/test": "1.65.1"
   }
 }
