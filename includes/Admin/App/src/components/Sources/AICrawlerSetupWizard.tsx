@@ -8,6 +8,7 @@ import Icon from '@/utils/Icon';
 import { formatNumber } from '@/utils/formatting';
 import { useAICrawlerData, type AICrawlerSummary, type AICrawlerLogUploadResult } from '@/hooks/useAICrawlerData';
 import AICrawlerUploadSummary from '@/components/Sources/AICrawlerUploadSummary';
+import AICrawlerUploadProgressLabel from '@/components/Sources/AICrawlerUploadProgressLabel';
 import WizardStepBar from '@/components/Common/Wizard/WizardStepBar';
 import { CollapsibleSection } from '@/components/Editor/CollapsibleSection';
 
@@ -46,7 +47,8 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 		syncCf,
 		saveMinimum,
 		uploadLog,
-		isUploadingLog
+		isUploadingLog,
+		logUploadProgress
 	} = useAICrawlerData();
 
 	const [ step, setStep ] = useState<WizardStep>( initialStep );
@@ -205,9 +207,9 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 			const res = await testAndSaveCf({
 				token: cfToken.trim(),
 				zone_id: cfZoneId.trim()
-			}) as { success: boolean; error_code?: string; error?: string; zone_name?: string };
+			}) as { connected?: boolean; error_code?: string; error?: string; message?: string; zone_name?: string };
 
-			if ( ! res.success ) {
+			if ( ! res.connected ) {
 				const code = res.error_code;
 				if ( 'rate_limited' === code ) {
 					setCfErrorType( 'rate' );
@@ -223,7 +225,7 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 					setCfError( res.error || __( 'Zone ID not found or not in token scope.', 'burst-statistics' ) );
 				} else {
 					setCfErrorType( 'other' );
-					setCfError( res.error || __( 'Connection error occurred.', 'burst-statistics' ) );
+					setCfError( res.error || res.message || __( 'Connection error occurred.', 'burst-statistics' ) );
 				}
 			} else {
 				setCfConnectedZone( res.zone_name || cfZoneId.trim() );
@@ -274,7 +276,14 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 			return;
 		}
 		try {
-			await saveLog({ path: targetPath });
+			const res = await saveLog({ path: targetPath }) as { success?: boolean; message?: string };
+			if ( false === res?.success ) {
+				setLogReport({
+					is_valid: false,
+					error: res.message || __( 'Failed to save server log path.', 'burst-statistics' )
+				});
+				return;
+			}
 			startFirstDataSync( 'log' );
 		} catch ( err: unknown ) {
 			const message = err instanceof Error ? err.message : __( 'Failed to save server log path.', 'burst-statistics' );
@@ -567,8 +576,12 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 										<input
 											type="file"
 											accept=".log,.txt,.gz"
+											disabled={ isUploadingLog }
 											onChange={ ( e ) => {
 												const file = e.target.files?.[0];
+
+												// Cleared, so picking the same file again to continue its upload fires a change.
+												e.target.value = '';
 												if ( file ) {
 													handleUploadLogFile( file );
 												}
@@ -576,7 +589,7 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 											className="sr-only"
 										/>
 										<span className="inline-flex items-center justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-text-black shadow-xs hover:bg-gray-50">
-											{ isUploadingLog ? __( 'Uploading & parsing…', 'burst-statistics' ) : __( 'Upload a server log', 'burst-statistics' ) }
+											{ isUploadingLog ? <AICrawlerUploadProgressLabel progress={ logUploadProgress } /> : __( 'Upload a server log', 'burst-statistics' ) }
 										</span>
 									</label>
 									<span className="text-xs text-text-gray-light">

@@ -5,9 +5,10 @@ import useGSCData from '@/hooks/useGSCData';
 import ButtonInput from '@/components/Inputs/ButtonInput';
 import { GoogleSearchConsoleIcon } from '@/components/Common/GoogleSearchConsoleIcon';
 import Modal from '@/components/Common/Modal';
+import DisconnectSearchConsoleModal from '@/components/Fields/DisconnectSearchConsoleModal';
 import Icon from '@/utils/Icon';
 import { formatUnixToDateTime } from '@/utils/formatting';
-import { getSearchConsolePropertyMessage, SEARCH_CONSOLE_GUIDE_URL } from '@/utils/searchConsoleMessages';
+import { getSearchConsolePropertyMessage, getSearchConsoleReconnectMessage, SEARCH_CONSOLE_GUIDE_URL } from '@/utils/searchConsoleMessages';
 
 /**
  * Settings field that connects / disconnects Google Search Console.
@@ -22,12 +23,13 @@ import { getSearchConsolePropertyMessage, SEARCH_CONSOLE_GUIDE_URL } from '@/uti
 
 // fallow-ignore-next-line complexity -- Manages OAuth connect/disconnect UI states with status-conditional rendering; branching is inherent to multi-step authorization flow.
 const GoogleSearchConsoleField = () => {
-	const { status, property, propertyStatus, siteUrl, retryAt, isFetching, isConnecting, isDisconnecting, error, connect, cancelConnect, disconnect } = useGSCData();
+	const { status, reconnectReason, property, propertyStatus, siteUrl, retryAt, isFetching, isConnecting, isDisconnecting, error, connect, cancelConnect, disconnect } = useGSCData();
 	const [ connectOpen, setConnectOpen ] = useState( false );
 	const [ disconnectOpen, setDisconnectOpen ] = useState( false );
 
 	const isConnected = 'connected' === status;
 	const needsReconnect = 'needs-reconnect' === status;
+	const reconnectMessage = getSearchConsoleReconnectMessage( reconnectReason );
 	const propertyMessage = getSearchConsolePropertyMessage(
 		propertyStatus,
 		property,
@@ -76,7 +78,7 @@ const GoogleSearchConsoleField = () => {
 							{ needsReconnect ? __( 'Reconnect', 'burst-statistics' ) : __( 'Connect', 'burst-statistics' ) }
 						</ButtonInput>
 					) }
-					{ isConnected && (
+					{ ( isConnected || needsReconnect ) && (
 						<ButtonInput
 							btnVariant="tertiary"
 							onClick={ () => setDisconnectOpen( true ) }
@@ -113,6 +115,14 @@ const GoogleSearchConsoleField = () => {
 							{ guideLink }
 						</>
 					) }
+				</p>
+			) }
+
+			{ needsReconnect && reconnectMessage && (
+				<p className="mt-4 text-sm text-red" data-testid="gsc-reconnect-reason">
+					{ reconnectMessage }
+					{ ' ' }
+					{ guideLink }
 				</p>
 			) }
 
@@ -155,32 +165,11 @@ const GoogleSearchConsoleField = () => {
 				}
 			/>
 
-			<Modal
-				title={ __( 'Disconnect Google Search Console?', 'burst-statistics' ) }
-				content={
-					<p>
-						{ __( 'This revokes Burst’s access to your Search Console data. You can reconnect at any time.', 'burst-statistics' ) }
-					</p>
-				}
+			<DisconnectSearchConsoleModal
 				isOpen={ disconnectOpen }
+				isDisconnecting={ isDisconnecting }
 				onClose={ () => setDisconnectOpen( false ) }
-				footer={
-					<>
-						<ButtonInput btnVariant="tertiary" onClick={ () => setDisconnectOpen( false ) }>
-							{ __( 'Cancel', 'burst-statistics' ) }
-						</ButtonInput>
-						<ButtonInput
-							btnVariant="primary"
-							onClick={ () => {
-								disconnect();
-								setDisconnectOpen( false );
-							} }
-							disabled={ isDisconnecting }
-						>
-							{ __( 'Disconnect', 'burst-statistics' ) }
-						</ButtonInput>
-					</>
-				}
+				onDisconnect={ disconnect }
 			/>
 		</div>
 	);

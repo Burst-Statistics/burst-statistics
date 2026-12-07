@@ -7,6 +7,7 @@ import {
 	addPredefinedGoal
 } from '@/utils/api';
 import { assertGoalsResponse } from './assertGoalsResponse';
+import { refreshEventSettings } from './refreshEventSettings';
 import { toast } from '@/utils/toast';
 import { __ } from '@wordpress/i18n';
 import { produce } from 'immer';
@@ -65,6 +66,23 @@ const useGoalsData = () => {
 		queryClient.invalidateQueries({ queryKey: [ 'goals_overview' ] }),
 		queryClient.invalidateQueries({ queryKey: [ 'live-goals' ] })
 	]);
+
+	/**
+	 * Load the settings again when the changed goal is an event goal. Call before a
+	 * deleted goal leaves the cache.
+	 *
+	 * @param {number} id Goal id.
+	 * @return {Promise<void>} Resolves when the settings are up to date.
+	 */
+	const refreshSettingsForGoal = async( id ) => {
+		const goal = queryClient.getQueryData([ 'goals_data' ])?.goals?.find( ( g ) => g.id === id );
+
+		// A goal that changed to another type can unlock settings, so check for locked ones too.
+		const hasLockedField = window.burst_settings?.fields?.some( ( field ) => field.locked );
+		if ( 'event' === goal?.type || hasLockedField ) {
+			await refreshEventSettings( queryClient );
+		}
+	};
 
 	// Get a single goal by ID
 	const getGoal = ( id ) => {
@@ -136,14 +154,20 @@ const useGoalsData = () => {
 	// Mutation to persist one goal's cached values (each goal wizard step saves the goal it edits)
 	const saveGoalMutation = useMutation({
 
-		/** @param {number} id Goal id. */
-		mutationFn: async( id ) => {
+		/** @param {{id: number, values?: Object}} args Goal id, and values to save on top of the cached ones. */
+		mutationFn: async({ id, values = {} }) => {
 
 			// Read the cache directly: a value set in the same tick is not in this render's goalsQuery.data yet.
 			const goals = queryClient.getQueryData([ 'goals_data' ])?.goals || [];
-			return await setGoals({ goals: goals.filter( ( goal ) => goal.id === id ) });
+			return await setGoals({
+				goals: goals.filter( ( goal ) => goal.id === id ).map( ( goal ) => ({ ...goal, ...values }) )
+			});
 		},
-		onSuccess: () => {
+		onSuccess: async( _response, { id, values }) => {
+			await refreshSettingsForGoal( id );
+			if ( values ) {
+				updateGoal( id, values );
+			}
 			invalidateGoals();
 		},
 		onError: ( error ) => {
@@ -169,7 +193,8 @@ const useGoalsData = () => {
 		mutationFn: async({ id, status }) => {
 			return await setGoals({ goals: [ { id, status } ] });
 		},
-		onSuccess: ( _response, { id, status }) => {
+		onSuccess: async( _response, { id, status }) => {
+			await refreshSettingsForGoal( id );
 
 			// Update cache optimistically and then invalidate to sync active_goals_count
 			updateGoalInCache( id, ( goal ) => {
@@ -219,8 +244,9 @@ const useGoalsData = () => {
 		mutationFn: async( id ) => {
 			return await deleteGoal( id );
 		},
-		onSuccess: ( response, id ) => {
+		onSuccess: async( response, id ) => {
 			if ( response.deleted ) {
+				await refreshSettingsForGoal( id );
 				queryClient.setQueryData([ 'goals_data' ], ( oldData ) => {
 					if ( ! oldData ) {
 						return oldData;
@@ -318,7 +344,7 @@ const useGoalsData = () => {
 		getGoalAsync,
 
 		// Mutations
-		saveGoal: saveGoalMutation.mutateAsync,
+		saveGoal: ( id, values ) => saveGoalMutation.mutateAsync({ id, values }),
 		saveGoalTitle: ( id, value ) =>
 			saveGoalTitleMutation.mutateAsync({ id, value }),
 		toggleGoalStatus: ( id, status ) =>

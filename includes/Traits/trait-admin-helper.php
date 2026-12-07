@@ -83,10 +83,6 @@ trait Admin_Helper {
 			return burst_loader()->user_can_view_sales = true;
 		}
 
-		if ( $this->is_mainwp_request() && current_user_can( 'view_burst_statistics' ) ) {
-			return burst_loader()->user_can_view_sales = true;
-		}
-
 		if ( ! is_user_logged_in() ) {
 			return burst_loader()->user_can_view_sales = false;
 		}
@@ -585,6 +581,33 @@ trait Admin_Helper {
 		}
 
 		return ( defined( 'WP_CLI' ) && WP_CLI ) || current_user_can( 'manage_network_options' );
+	}
+
+	/**
+	 * Whether the current user may read or write server-level resources that
+	 * live outside this site: server access logs, the mu-plugins folder and
+	 * other files every site of the install shares.
+	 *
+	 * On a single site that is the site administrator (manage_options), on a
+	 * network the network admin (manage_network_options): a site administrator
+	 * holds manage_burst_statistics on their own site, but a server log holds
+	 * the requests of every site and a shared file changes every site.
+	 * install_plugins is not used, because DISALLOW_FILE_MODS takes it away
+	 * from super admins too, and these resources are not plugin installs.
+	 * Plugin installs, deletes and network activations check install_plugins,
+	 * delete_plugins or manage_network_plugins directly.
+	 *
+	 * WP-CLI is allowed: shell access already reaches the server. Cron is not:
+	 * an anonymous request to wp-cron.php is not a server admin.
+	 *
+	 * @return bool True for WP-CLI, or a user with the capability above.
+	 */
+	public function user_can_manage_server(): bool {
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			return true;
+		}
+
+		return current_user_can( is_multisite() ? 'manage_network_options' : 'manage_options' );
 	}
 
 	/**

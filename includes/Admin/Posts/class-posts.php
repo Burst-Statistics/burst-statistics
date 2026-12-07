@@ -271,6 +271,7 @@ class Posts {
 					$this->prime_list_table_pageviews( $start, $end, (int) $post_id );
 					$page_views = Post_Pageviews_Lookup::get_post_pageviews( (int) $post_id, $start, $end );
 					echo esc_html( $this->format_number_short( $page_views ) );
+					do_action( 'burst_posts_pageviews_column_after', (int) $post_id, $start, $end );
 				}
 			);
 		}

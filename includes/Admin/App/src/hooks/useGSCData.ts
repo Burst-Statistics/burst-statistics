@@ -9,6 +9,7 @@ type GSCPropertyStatus = 'matched' | 'none' | 'paused' | 'pending';
 
 interface GSCStatusResponse {
 	status: GSCStatus;
+	reconnect_reason?: string;
 	connect_failed?: boolean;
 	property?: string;
 	property_status?: GSCPropertyStatus;
@@ -18,6 +19,7 @@ interface GSCStatusResponse {
 
 interface UseGSCDataReturn {
 	status: GSCStatus;
+	reconnectReason: string;
 	property: string;
 	propertyStatus: GSCPropertyStatus | null;
 	siteUrl: string;
@@ -28,7 +30,48 @@ interface UseGSCDataReturn {
 	error: string | null;
 	connect: () => void;
 	cancelConnect: () => void;
-	disconnect: () => void;
+	disconnect: ( revoke?: boolean ) => void;
+}
+
+interface GSCDisconnectResponse {
+	status?: GSCStatus;
+	revoked?: boolean;
+	error?: string;
+	message?: string;
+	success?: boolean;
+	code?: number;
+}
+
+/**
+ * Determine whether makeRequest() already surfaced an error toast for this response.
+ *
+ * @param res - The gsc_disconnect response, undefined when the request returned nothing.
+ * @return True when the request layer reported the failure itself.
+ */
+function wasReportedByRequestLayer( res?: GSCDisconnectResponse ): boolean {
+	if ( ! res ) {
+		return false;
+	}
+	if ( false === res.success ) {
+		return true;
+	}
+	return Boolean( res.code && 200 !== res.code );
+}
+
+/**
+ * Resolve the toast text for a non-disconnected response.
+ *
+ * @param res - The gsc_disconnect response, undefined when the request returned nothing.
+ * @return The message to show, or null when makeRequest() already showed a toast.
+ */
+function getDisconnectErrorMessage( res?: GSCDisconnectResponse ): string | null {
+	if ( wasReportedByRequestLayer( res ) ) {
+		return null;
+	}
+	if ( res && res.message ) {
+		return res.message;
+	}
+	return __( 'Could not disconnect Google Search Console. Please try again.', 'burst-statistics' );
 }
 
 const POLL_INTERVAL = 1500;
@@ -56,7 +99,8 @@ const useGSCData = (): UseGSCDataReturn => {
 		queryKey: [ 'gscStatus' ],
 		queryFn: () => getAction( 'get_gsc_status' ),
 		placeholderData: (): GSCStatusResponse => ({
-			status: ( window as any ).burst_settings?.gsc_status ?? 'disconnected' // eslint-disable-line @typescript-eslint/no-explicit-any
+			status: ( window as any ).burst_settings?.gsc_status ?? 'disconnected', // eslint-disable-line @typescript-eslint/no-explicit-any
+			reconnect_reason: ( window as any ).burst_settings?.gsc_reconnect_reason ?? '' // eslint-disable-line @typescript-eslint/no-explicit-any
 		}),
 
 		// Keep polling while the server is still resolving which property matches
@@ -70,6 +114,7 @@ const useGSCData = (): UseGSCDataReturn => {
 	});
 
 	const status: GSCStatus = data?.status ?? 'disconnected';
+	const reconnectReason: string = data?.reconnect_reason ?? '';
 	const property: string = data?.property ?? '';
 	const propertyStatus: GSCPropertyStatus | null = data?.property_status ?? null;
 	const siteUrl: string = data?.site_url ?? '';
@@ -180,15 +225,35 @@ const useGSCData = (): UseGSCDataReturn => {
 	}, [ queryClient, stopPolling ]);
 
 	const { mutate: disconnectMutate, isPending: isDisconnecting } = useMutation({
-		mutationFn: async() => doAction( 'gsc_disconnect', {}),
-		onSuccess: () => {
-			queryClient.setQueryData([ 'gscStatus' ], { status: 'disconnected' });
-			toast.success( __( 'Google Search Console disconnected.', 'burst-statistics' ) );
+		mutationFn: async( revoke: boolean ) => doAction( 'gsc_disconnect', revoke ? { revoke: true } : {}),
+		onSuccess: ( response ) => {
+			const res = response as GSCDisconnectResponse | undefined;
+			if ( res && 'disconnected' === res.status ) {
+				queryClient.setQueryData([ 'gscStatus' ], { status: 'disconnected' });
+				toast.success(
+					res.revoked ?
+						__( 'Google Search Console access revoked for all sites.', 'burst-statistics' ) :
+						__( 'Google Search Console disconnected from this site.', 'burst-statistics' )
+				);
+				return;
+			}
+
+			const errorToast = getDisconnectErrorMessage( res );
+			if ( errorToast ) {
+				toast.error( errorToast );
+			}
+			void queryClient.invalidateQueries({ queryKey: [ 'gscStatus' ] });
+		},
+		onError: () => {
+
+			// makeRequest() already shows a toast via generateError() before throwing.
+			void queryClient.invalidateQueries({ queryKey: [ 'gscStatus' ] });
 		}
 	});
 
 	return {
 		status,
+		reconnectReason,
 		property,
 		propertyStatus,
 		siteUrl,
@@ -199,7 +264,7 @@ const useGSCData = (): UseGSCDataReturn => {
 		error,
 		connect,
 		cancelConnect,
-		disconnect: () => disconnectMutate()
+		disconnect: ( revoke = false ) => disconnectMutate( revoke )
 	};
 };
 

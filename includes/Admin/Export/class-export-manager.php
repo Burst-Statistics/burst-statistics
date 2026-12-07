@@ -10,6 +10,7 @@
 
 namespace Burst\Admin\Export;
 
+use Burst\Admin\Cron\Job_Runner;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Database_Helper;
 use WP_REST_Response;
@@ -50,15 +51,49 @@ class Export_Manager {
 	private const ROW_COUNT_WIDTH = 20;
 
 	/**
+	 * Cron hook for retrying an early scheduled export check at its actual due time.
+	 */
+	public const SCHEDULED_CHECK_HOOK = 'burst_scheduled_export_check';
+
+	/**
 	 * Initialize hooks.
 	 */
 	public function init(): void {
 		add_action( 'admin_post_burst_export_download', [ $this, 'handle_admin_download' ] );
 		add_filter( 'burst_do_action', [ $this, 'do_rest_action' ], 10, 3 );
 		add_filter( 'burst_get_action', [ $this, 'get_rest_action' ], 10, 2 );
-		add_action( 'burst_daily', [ $this, 'cleanup_old_exports' ] );
-		add_action( 'burst_daily', [ $this, 'maybe_run_scheduled_export' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_action( 'burst_export_cron_iteration', [ $this, 'run_cron_iteration' ] );
+		add_action( self::SCHEDULED_CHECK_HOOK, [ $this, 'handle_scheduled_export_check' ] );
+	}
+
+	/**
+	 * Route due-time scheduled export retries through Job_Runner heavy-job coordination.
+	 */
+	public function handle_scheduled_export_check(): void {
+		if ( ! Job_Runner::enqueue_job( 'maybe_run_scheduled_export' ) && ! wp_next_scheduled( self::SCHEDULED_CHECK_HOOK ) ) {
+			wp_schedule_single_event( time() + Job_Runner::RESCHEDULE_DELAY, self::SCHEDULED_CHECK_HOOK );
+		}
+	}
+
+	/**
+	 * Register Export daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['maybe_run_scheduled_export'] = [
+			'callback' => [ $this, 'maybe_run_scheduled_export' ],
+			'weight'   => 'heavy',
+			'order'    => 270,
+		];
+		$jobs['cleanup_old_exports']        = [
+			'callback' => [ $this, 'cleanup_old_exports' ],
+			'weight'   => 'light',
+			'order'    => 350,
+		];
+		return $jobs;
 	}
 
 
@@ -234,6 +269,7 @@ class Export_Manager {
 		);
 
 		update_option( 'burst_export_schedule', $updated, false );
+		wp_clear_scheduled_hook( self::SCHEDULED_CHECK_HOOK );
 
 		return [
 			'success'        => true,
@@ -360,7 +396,13 @@ class Export_Manager {
 			}
 
 			$short_name = substr( $table_name, strlen( $wpdb->prefix ) );
-			if ( 'burst_imports' === $short_name ) {
+			// burst_network_sites is the network overview snapshot and sits on the
+			// base prefix, which on the main site is the prefix matched above. It is
+			// derived from the statistics tables, holds rows of other sites, and the
+			// importer does not restore it, so it stays out of the export. The name
+			// is a literal on purpose: Pro owns the table, and a filter here could
+			// be used to widen the export instead of narrowing it.
+			if ( 'burst_imports' === $short_name || 'burst_network_sites' === $short_name ) {
 				continue;
 			}
 
@@ -949,6 +991,18 @@ class Export_Manager {
 			return null;
 		}
 
+		$scheduled_check = (int) wp_next_scheduled( self::SCHEDULED_CHECK_HOOK );
+		if ( $scheduled_check > 0 ) {
+			return $scheduled_check;
+		}
+
+		if ( in_array( 'maybe_run_scheduled_export', Job_Runner::get_queue(), true ) ) {
+			$next_runner = (int) wp_next_scheduled( Job_Runner::CRON_HOOK );
+			if ( $next_runner > 0 ) {
+				return $next_runner;
+			}
+		}
+
 		$freq      = $schedule['frequency'] ?? 'weekly';
 		$last_run  = (int) ( $schedule['last_run'] ?? 0 );
 		$intervals = [
@@ -1003,11 +1057,21 @@ class Export_Manager {
 
 		$interval = $intervals[ $freq ] ?? WEEK_IN_SECONDS;
 
-		// Check if time has elapsed since last run.
-		if ( ( time() - $last_run ) < $interval ) {
+		// Check if time has elapsed since last run; if variable queue timing arrived
+		// before due_at, schedule a targeted follow-up check for the actual due time.
+		$due_at = $last_run + $interval;
+		if ( time() < $due_at ) {
+			$next_check = wp_next_scheduled( self::SCHEDULED_CHECK_HOOK );
+			if ( ! $next_check || $next_check > $due_at ) {
+				if ( $next_check ) {
+					wp_clear_scheduled_hook( self::SCHEDULED_CHECK_HOOK );
+				}
+				wp_schedule_single_event( $due_at, self::SCHEDULED_CHECK_HOOK );
+			}
 			return;
 		}
 
+		wp_clear_scheduled_hook( self::SCHEDULED_CHECK_HOOK );
 		$session_res = $this->create_export_session( 'sql.gz', true );
 
 		if ( ! empty( $session_res['success'] ) && ! empty( $session_res['export_id'] ) ) {

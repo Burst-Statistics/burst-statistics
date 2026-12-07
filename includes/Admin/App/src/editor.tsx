@@ -4,6 +4,7 @@ import React, { lazy, Suspense } from 'react';
 import { registerPlugin } from '@wordpress/plugins';
 import { useSelect } from '@wordpress/data';
 import { PostStatisticsPanel } from '@/components/Editor/PostStatisticsPanel';
+import { CampaignLazyErrorBoundary } from '@/components/CampaignBuilder/CampaignLazyErrorBoundary';
 
 const BurstEditorSidebar = lazy( () =>
 	import( '@/components/Editor/BurstEditorSidebar' ).then( ( m ) => ({ default: m.BurstEditorSidebar }) )
@@ -46,3 +47,21 @@ const BurstEditorPlugin: React.FC = () => {
 registerPlugin( 'burst-statistics-editor', {
 	render: BurstEditorPlugin
 });
+
+if ( '1' === window.burst_settings?.is_pro ) {
+	const LazyCampaignLinksPanel = lazy( () =>
+		import( '@/components/Editor/CampaignLinksPanel' ).then( ( module ) => ({
+			default: module.CampaignLinksPanel
+		}) )
+	);
+
+	registerPlugin( 'burst-campaign-links-editor', {
+		render: () => (
+			<CampaignLazyErrorBoundary fallback={ null }>
+				<Suspense fallback={ null }>
+					<LazyCampaignLinksPanel />
+				</Suspense>
+			</CampaignLazyErrorBoundary>
+		)
+	});
+}

@@ -20,6 +20,7 @@ export interface GoalEventFilter {
 
 export interface GoalLike {
 	type: string;
+	status?: string;
 	selector?: string;
 	hook?: string;
 	specific_page?: string;
@@ -220,7 +221,8 @@ export interface GoalTrackingBlocker {
 }
 
 /**
- * Check if tracking is turned off for this complete goal.
+ * Check if tracking is turned off for this complete goal. A paused goal or draft is not
+ * blocked: activating it turns on the tracking it needs.
  *
  * @param {GoalLike} goal The goal to check.
  * @return {GoalTrackingBlocker | null} The blocker if tracking is off, or null.
@@ -231,7 +233,7 @@ export const getGoalTrackingBlocker = ( goal: GoalLike ): GoalTrackingBlocker | 
 		return null;
 	}
 
-	if ( 'event' !== goal.type ) {
+	if ( 'event' !== goal.type || ( goal.status && 'active' !== goal.status ) ) {
 		return null;
 	}
 

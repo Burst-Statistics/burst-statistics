@@ -175,6 +175,8 @@ class Viewer_Lockdown {
 	 * On a site where the viewer has no role (the main site, or the network
 	 * profile at /wp-admin/user/), a role check alone let a share-link session
 	 * set a password and keep logging in after the token expired.
+	 * The login check also locks an account someone else registered under the
+	 * viewer login; Share_Auth never signs share links in as that account.
 	 *
 	 * @param \WP_User $user The user to check.
 	 * @return bool True for the viewer account or a user with the burst_viewer role.

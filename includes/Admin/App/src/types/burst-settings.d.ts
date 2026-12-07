@@ -53,6 +53,11 @@ export interface BurstCommunityDistribution {
 	average: number;
 }
 
+/** Uptime piles up at 100%, so the share of sites without downtime comes with the percentiles. */
+export interface BurstCommunityUptime extends BurstCommunityDistribution {
+	share_without_downtime: number;
+}
+
 export interface BurstCommunityData {
 	range: { min: number; max: number | null };
 	sample_size: number;
@@ -81,6 +86,9 @@ export interface BurstCommunityData {
 
 	/** Monthly recurring revenue lost to cancellations, as a percentage. */
 	revenue_churn?: BurstCommunityDistribution;
+
+	/** Uptime over the last 30 days of sites with a monitor, as a percentage. */
+	uptime_percent?: BurstCommunityUptime;
 	devices?: {
 		desktop: number;
 		tablet: number;
@@ -105,7 +113,26 @@ export interface BurstTourStep {
 /**
  * Script localization object on `window.burst_settings`.
  */
+/** Safe license display data; never contains the shared network key. */
+export interface NetworkLicenseData {
+	managed: boolean;
+	cleanupPending: boolean;
+	status: string;
+	tier: string;
+	expires: string;
+	canManage: boolean;
+	url: string;
+	activationLimit: number;
+	activationsLeft: number;
+	subscriptionStatus: string;
+	hasSubscriptionInfo: boolean;
+	isLifetime: boolean;
+	isTrial: boolean;
+	trialRemainingDays: number;
+}
+
 export interface BurstSettings {
+	networkLicense?: NetworkLicenseData;
 	burst_version: string;
 
 	/** PHP may localize as boolean or `"1"` / `"0"`. */
@@ -194,6 +221,11 @@ export interface BurstSettings {
 	activationsLeft?: number;
 	licenseExpiresDate?: string;
 	licenseIsLifetime?: boolean;
+
+	/** Pro Campaign URL Builder flags localized per user/request. */
+	campaign_builder_enabled?: boolean | string;
+	campaign_last_preset?: string;
+	locale?: string;
 }
 
 declare global {

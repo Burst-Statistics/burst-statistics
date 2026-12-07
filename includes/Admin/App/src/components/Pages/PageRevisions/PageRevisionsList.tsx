@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { __ } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import { formatDate } from '@/utils/formatting';
 import type { RevisionMarker } from '@/api/getPageRevisionsData';
+import RevisionConversions from './RevisionConversions';
 
 interface PageRevisionsListProps {
 	revisions: RevisionMarker[];
@@ -18,6 +19,23 @@ interface PageRevisionsListProps {
 export function formatRevisionDate( revision: Pick<RevisionMarker, 'timestamp' | 'date'> ): string {
 	const input = revision.timestamp || revision.date;
 	return input ? formatDate( input ) : '';
+}
+
+/**
+ * Describe who saved a revision group: the author for a single save, the number of saves and the authors for a round.
+ *
+ * @param {Pick<RevisionMarker, 'author' | 'authors' | 'revisionCount'>} revision - Revision group.
+ * @return {string} Localised description.
+ */
+export function formatRevisionAuthors( revision: Pick<RevisionMarker, 'author' | 'authors' | 'revisionCount'> ): string {
+	if ( 1 >= revision.revisionCount ) {
+		return revision.author;
+	}
+
+	const authors = revision.authors.join( ', ' );
+
+	/* translators: 1: number of saves, 2: comma separated author names. */
+	return sprintf( _n( '%1$d save by %2$s', '%1$d saves by %2$s', revision.revisionCount, 'burst-statistics' ), revision.revisionCount, authors );
 }
 
 /**
@@ -83,12 +101,13 @@ const RevisionItem = React.forwardRef<
 						{revision.description}
 					</p>
 					<p className="m-0 text-xs text-text-gray mt-0.5">
-						{revision.author}
+						{formatRevisionAuthors( revision )}
 						{' · '}
 						{( revision.visitorsAfter ?? 0 ).toLocaleString()}
 						{' '}
 						{__( 'visitors after', 'burst-statistics' )}
 					</p>
+					<RevisionConversions revision={revision} />
 				</div>
 			</div>
 

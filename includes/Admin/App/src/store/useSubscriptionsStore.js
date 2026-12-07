@@ -1,13 +1,9 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { DEFAULT_CHART_MODE, normalizeChartMode } from '@/utils/chartMode';
 
-const DEFAULT_CHART_MODE = 'revenue';
 const DEFAULT_DISTRIBUTION_VIEW = 'gateways';
 const DEFAULT_RETENTION_PRODUCT_ID = 'all';
-
-const normalizeChartMode = ( chartMode ) => {
-	return 'sales' === chartMode ? 'sales' : DEFAULT_CHART_MODE;
-};
 
 const normalizeDistributionView = ( distributionView ) => {
 	if ( 'currencies' === distributionView ) {

@@ -10,6 +10,9 @@ import { getUptimeStatusView } from '@/components/Fields/getUptimeStatusView';
 import { hasConfirmedEmail } from '@/components/Fields/hasConfirmedEmail';
 import { hasPendingEmail } from '@/components/Fields/hasPendingEmail';
 import { ALERT_PANEL_CLASS } from '@/components/Common/alertPanelClass';
+import CommunityComparisonIndicator from '@/components/Common/CommunityComparisonIndicator';
+import useIsCommunitySharingEnabled from '@/hooks/useIsCommunitySharingEnabled';
+import { getUptimeComparison } from '@/utils/communityComparison';
 
 const formatIncidentDate = ( ts ) => {
 	if ( ! ts ) {
@@ -167,6 +170,7 @@ const UptimeFooter = memo(
 	({ uptime }) => {
 	const navigate = useNavigate();
 	const { isLicenseValid } = useLicenseData();
+	const isSharingEnabled = useIsCommunitySharingEnabled();
 
 	const status = uptime?.status ?? 'off';
 	const isPro = Boolean( 'pro' === uptime?.tier || isLicenseValid );
@@ -337,7 +341,14 @@ const UptimeFooter = memo(
 				__( 'Uptime', 'burst-statistics' ) ) );
 
 	const titleClass = 'down' === status ? 'text-red' : 'text-text-black';
-	const range = [ 'good', 'warn', 'bad' ].includes( status ) ? '30 days' : '';
+	const hasMeasuredUptime = [ 'good', 'warn', 'bad' ].includes( status );
+	const range = hasMeasuredUptime ? '30 days' : '';
+
+	// Only next to a percentage that can be compared: the other states show a duration, and a monitor
+	// younger than 30 days is measured since it started, so the server sends no percentage for it.
+	const communityComparison = hasMeasuredUptime && 'number' === typeof uptime?.benchmarkPercent ?
+		getUptimeComparison( isSharingEnabled, window.burst_settings?.community_data, uptime.benchmarkPercent ) :
+		null;
 
 	const latestIncident = incidents[0] || {};
 	let value = uptime?.uptimePercent || '';
@@ -447,10 +458,17 @@ const UptimeFooter = memo(
 					<span className="text-text-gray">{range}</span>
 				)}
 
-				{value && (
-					<strong className={`ml-auto font-bold ${valueClass}`}>
-						{value}
-					</strong>
+				{( value || communityComparison ) && (
+					<span className="ml-auto flex items-center gap-1.5">
+						{communityComparison && (
+							<CommunityComparisonIndicator comparison={ communityComparison } />
+						)}
+						{value && (
+							<strong className={`font-bold ${valueClass}`}>
+								{value}
+							</strong>
+						)}
+					</span>
 				)}
 
 			</div>

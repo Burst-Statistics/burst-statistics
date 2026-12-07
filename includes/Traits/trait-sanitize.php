@@ -84,52 +84,219 @@ trait Sanitize {
 	/**
 	 * Sanitize a field value based on its type.
 	 *
-	 * @param mixed  $value The value to sanitize.
-	 * @param string $type The field type.
-	 * @return mixed Sanitized value.
+	 * A value of the wrong type, or outside the set of values the field allows,
+	 * is refused rather than coerced: casting an array to '' or 1 would store a
+	 * value nobody chose while the save reports success. A field with a fixed set
+	 * of values (radio, select, checkbox_group, on/off toggles) only accepts a
+	 * value from that set, read from the field's own 'options'.
+	 *
+	 * @param mixed                $value The value to sanitize.
+	 * @param string               $type  The field type.
+	 * @param array<string, mixed> $field The field config, for its options, default and unsanitized type.
+	 * @return mixed The sanitized value, or null when the value is refused and must not be stored.
 	 */
 	// phpcs:disable
-	public function sanitize_field( $value, string $type ) {
+	public function sanitize_field( $value, string $type, array $field = [] ) {
 		// phpcs:enable
 
 		$type = $this->sanitize_field_type( $type );
 
+		// Unknown field types fall back to 'checkbox', and some of them store an
+		// id (image_picker), so the unsanitized type decides whether a value is
+		// limited to 0 and 1.
+		if ( in_array( $type, $this->toggle_field_types(), true ) ) {
+			if ( ! in_array( $field['type'] ?? $type, $this->toggle_field_types(), true ) ) {
+				return $this->sanitize_int( $value );
+			}
+
+			/**
+			 * Filter the value of an on/off setting before it is saved.
+			 *
+			 * @param int|null             $value Sanitized value (0 or 1), null when refused.
+			 * @param array<string, mixed> $field Field config.
+			 */
+			return apply_filters( 'burst_toggle_value', $this->sanitize_toggle( $value ), $field );
+		}
+
 		switch ( $type ) {
-			case 'checkbox':
-			case 'anonymous_usage_data':
-			case 'integration_row':
 			case 'number':
 			case 'hidden':
-			case 'uptime_monitoring':
-				return (int) $value;
+				return $this->sanitize_int( $value );
+			case 'radio':
+			case 'select':
+				return $this->sanitize_choice( $value, $field );
 			case 'checkbox_group':
 			case 'user_role_blocklist':
-				if ( ! is_array( $value ) ) {
-					$value = [];
-				}
-				return array_map( 'sanitize_text_field', $value );
+				return $this->sanitize_choices( $value, $field );
 			case 'email':
-				return sanitize_email( $value );
+				return $this->is_scalar_or_null( $value ) ? sanitize_email( (string) $value ) : null;
 			case 'color_picker':
-				return sanitize_hex_color( $value );
+				// sanitize_hex_color() returns null for an invalid color, which refuses it as well.
+				return $this->is_scalar_or_null( $value ) ? sanitize_hex_color( (string) $value ) : null;
 			case 'ip_blocklist':
-				return $this->sanitize_ip_field( $value );
+				return $this->is_scalar_or_null( $value ) ? $this->sanitize_ip_field( (string) $value ) : null;
 			case 'email_reports':
-				return $this->sanitize_email_reports( $value );
+				if ( empty( $value ) ) {
+					return [];
+				}
+				return is_array( $value ) ? $this->sanitize_email_reports( $value ) : null;
 			case 'email_list':
 				return $this->sanitize_email_list( $value );
 			case 'alert_channels':
 				return $this->sanitize_alert_channels( $value );
 			case 'license':
-				return defined( 'BURST_PRO' ) && class_exists( '\\Burst\\Pro\\Admin\\Licensing\\Licensing' ) ? ( new \Burst\Pro\Admin\Licensing\Licensing() )->sanitize_license( $value ) : '';
+				if ( ! $this->is_scalar_or_null( $value ) ) {
+					return null;
+				}
+				return $this->is_pro() && class_exists( '\\Burst\\Pro\\Admin\\Licensing\\Licensing' ) ? ( new \Burst\Pro\Admin\Licensing\Licensing() )->sanitize_license( (string) $value ) : '';
 			case 'wysiwyg':
 			case 'textarea':
-				return wp_kses_post( $value );
+				return $this->is_scalar_or_null( $value ) ? wp_kses_post( (string) $value ) : null;
 			case 'css':
-				return $this->sanitize_css( (string) $value );
+				return $this->is_scalar_or_null( $value ) ? $this->sanitize_css( (string) $value ) : null;
 			default:
-				return sanitize_text_field( $value );
+				return $this->is_scalar_or_null( $value ) ? sanitize_text_field( (string) $value ) : null;
 		}
+	}
+
+	/**
+	 * Whether a value is a scalar or null, so it can be read as a single string or number.
+	 *
+	 * @param mixed $value The value to check.
+	 * @return bool True for a scalar or null, false for arrays and objects.
+	 */
+	// phpcs:disable
+	private function is_scalar_or_null( $value ): bool {
+		// phpcs:enable
+		return null === $value || is_scalar( $value );
+	}
+
+	/**
+	 * The field types that are on/off toggles and only store 0 or 1.
+	 *
+	 * @return string[] Field types.
+	 */
+	private function toggle_field_types(): array {
+		return [ 'checkbox', 'anonymous_usage_data', 'integration_row', 'uptime_monitoring' ];
+	}
+
+	/**
+	 * Sanitize an on/off value to 0 or 1.
+	 *
+	 * Accepts booleans, 0 and 1 as integers or strings, and an empty value as off.
+	 *
+	 * @param mixed $value The value to sanitize.
+	 * @return int|null 0 or 1, or null when the value is not an on/off value.
+	 */
+	// phpcs:disable
+	private function sanitize_toggle( $value ): ?int {
+		// phpcs:enable
+		if ( null === $value || '' === $value ) {
+			return 0;
+		}
+		if ( is_bool( $value ) ) {
+			return (int) $value;
+		}
+		if ( in_array( $value, [ 0, 1, '0', '1' ], true ) ) {
+			return (int) $value;
+		}
+		return null;
+	}
+
+	/**
+	 * Sanitize a whole number, such as a count or a timestamp.
+	 *
+	 * @param mixed $value The value to sanitize.
+	 * @return int|null The number, 0 for an empty value, or null when the value is not numeric.
+	 */
+	// phpcs:disable
+	private function sanitize_int( $value ): ?int {
+		// phpcs:enable
+		if ( null === $value || '' === $value ) {
+			return 0;
+		}
+		if ( is_bool( $value ) || is_int( $value ) || is_float( $value ) || ( is_string( $value ) && is_numeric( $value ) ) ) {
+			return (int) $value;
+		}
+		return null;
+	}
+
+	/**
+	 * The values a field allows: the keys of its options.
+	 *
+	 * @param array<string, mixed> $field The field config.
+	 * @return string[]|null The allowed values, or null when the field has no list of options.
+	 */
+	private function get_allowed_field_values( array $field ): ?array {
+		if ( ! isset( $field['options'] ) || ! is_array( $field['options'] ) ) {
+			return null;
+		}
+		return array_map( 'strval', array_keys( $field['options'] ) );
+	}
+
+	/**
+	 * Sanitize the value of a single-choice field (radio, select) against its options.
+	 *
+	 * The field's default is allowed too, because some defaults ('' or false)
+	 * mean "nothing chosen yet" and are not an option of their own.
+	 *
+	 * @param mixed                $value The value to sanitize.
+	 * @param array<string, mixed> $field The field config.
+	 * @return mixed The chosen option or the default, or null when the value is not allowed.
+	 */
+	// phpcs:disable
+	private function sanitize_choice( $value, array $field ) {
+		// phpcs:enable
+		if ( ! $this->is_scalar_or_null( $value ) ) {
+			return null;
+		}
+
+		$value   = sanitize_text_field( (string) $value );
+		$allowed = $this->get_allowed_field_values( $field );
+		if ( null === $allowed || in_array( $value, $allowed, true ) ) {
+			return $value;
+		}
+
+		$default = $field['default'] ?? null;
+		if ( $this->is_scalar_or_null( $default ) && (string) $default === $value ) {
+			return $default;
+		}
+		return null;
+	}
+
+	/**
+	 * Sanitize the value of a multiple-choice field (checkbox_group) against its options.
+	 *
+	 * Unknown entries are dropped instead of refusing the whole field: a stored
+	 * selection can hold a choice that no longer exists, such as the role of a
+	 * plugin that was removed, and the next save would otherwise always fail.
+	 *
+	 * @param mixed                $value The value to sanitize.
+	 * @param array<string, mixed> $field The field config.
+	 * @return string[]|null The chosen options, or null when the value is not a list.
+	 */
+	// phpcs:disable
+	private function sanitize_choices( $value, array $field ): ?array {
+		// phpcs:enable
+		if ( empty( $value ) ) {
+			return [];
+		}
+		if ( ! is_array( $value ) ) {
+			return null;
+		}
+
+		$allowed = $this->get_allowed_field_values( $field );
+		$choices = [];
+		foreach ( $value as $choice ) {
+			if ( ! is_scalar( $choice ) ) {
+				continue;
+			}
+			$choice = sanitize_text_field( (string) $choice );
+			if ( null === $allowed || in_array( $choice, $allowed, true ) ) {
+				$choices[] = $choice;
+			}
+		}
+		return $choices;
 	}
 
 	/**
@@ -448,11 +615,14 @@ trait Sanitize {
 		}
 		$url = wp_parse_url( esc_url_raw( $sanitized_url ) );
 		if ( isset( $url['host'] ) ) {
-			$path                           = $url['path'] ?? '';
-			$url_destructured['host']       = $url['host'];
-			$url_destructured['scheme']     = $url['scheme'];
-			$url_destructured['path']       = trailingslashit( $path );
-			$url_destructured['parameters'] = $url['query'] ?? '';
+			$path                       = $url['path'] ?? '';
+			$url_destructured['host']   = $url['host'];
+			$url_destructured['scheme'] = $url['scheme'];
+			// Not cut here: fit_to_column() needs the full path to give a long one its own hash when the hit is prepared.
+			$url_destructured['path'] = trailingslashit( $path );
+			// Cap query parameters length to 1000 characters to prevent query string flooding.
+			$raw_params                     = $url['query'] ?? '';
+			$url_destructured['parameters'] = mb_substr( $raw_params, 0, 1000, 'UTF-8' );
 			// The fragment is kept apart from the query: gluing it onto the
 			// parameters string corrupts the last query value
 			// ('currency=USD' + 'pricing' became 'currency=USDpricing') and
@@ -465,11 +635,18 @@ trait Sanitize {
 	/**
 	 * Sanitize a user ID.
 	 *
-	 * @param string|null $uid User ID to sanitize.
-	 * @return string Sanitized user ID.
+	 * @param mixed $uid User ID to sanitize.
+	 * @return string Sanitized user ID, or '' when it is not valid.
+	 *
+	 * mixed: comes straight from a cookie or tracking data, where a visitor can send an array.
 	 */
-	public function sanitize_uid( ?string $uid ): string {
-		if ( $uid === null || strlen( $uid ) === 0 || ! preg_match( '/^[a-z0-9-]+$/', $uid ) ) {
+	public function sanitize_uid( mixed $uid ): string {
+		if ( ! is_string( $uid ) && ! is_int( $uid ) ) {
+			return '';
+		}
+
+		$uid = (string) $uid;
+		if ( strlen( $uid ) === 0 || strlen( $uid ) > 64 || ! preg_match( '/^[a-z0-9-]+$/', $uid ) ) {
 			return '';
 		}
 
@@ -479,15 +656,15 @@ trait Sanitize {
 	/**
 	 * Sanitize a fingerprint.
 	 *
-	 * @param string|null $fingerprint Fingerprint to sanitize.
-	 * @return string Sanitized fingerprint.
+	 * @param mixed $fingerprint Fingerprint to sanitize.
+	 * @return string Sanitized fingerprint, or '' when it is not valid.
+	 *
+	 * mixed: comes straight from tracking data, where a visitor can send an array.
 	 */
-	public function sanitize_fingerprint( ?string $fingerprint ): string {
-		if ( $fingerprint === null || strlen( $fingerprint ) === 0 || ! preg_match( '/^[a-z0-9-]+$/', $fingerprint ) ) {
-			return '';
-		}
-
-		return str_starts_with( $fingerprint, 'f-' ) ? $fingerprint : 'f-' . $fingerprint;
+	public function sanitize_fingerprint( mixed $fingerprint ): string {
+		// Shared with buffer-endpoint.php, which runs without WordPress.
+		require_once dirname( __DIR__ ) . '/session-path.php';
+		return \burst_sanitize_fingerprint( $fingerprint );
 	}
 
 	/**
@@ -629,8 +806,20 @@ trait Sanitize {
 		}
 
 		$spam_lookup = $this->get_referrer_spam_lookup();
-		if ( isset( $spam_lookup[ strtolower( $referrer_host ) ] ) ) {
+		$host_lower  = strtolower( $referrer_host );
+		if ( isset( $spam_lookup[ $host_lower ] ) ) {
 			return 'spammer';
+		}
+
+		$parts       = explode( '.', $host_lower );
+		$parts_count = count( $parts );
+		while ( $parts_count > 2 ) {
+			array_shift( $parts );
+			--$parts_count;
+			$parent = implode( '.', $parts );
+			if ( isset( $spam_lookup[ $parent ] ) ) {
+				return 'spammer';
+			}
 		}
 
 		return untrailingslashit( $referrer_host );
@@ -643,7 +832,7 @@ trait Sanitize {
 	 * @return int Sanitized time on page.
 	 */
 	public function sanitize_time_on_page( ?string $time_on_page ): int {
-		return (int) $time_on_page;
+		return max( 0, min( 86400000, (int) $time_on_page ) );
 	}
 
 	/**

@@ -1,20 +1,10 @@
 import React from 'react';
 import { PluginDocumentSettingPanel } from '@wordpress/editor';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 
 import BurstLogo from '@/components/Common/BurstLogo';
+import { editorQueryClient } from './editorQueryClient';
 import { PostStatisticsPanelContent } from './PostStatisticsPanelContent';
-
-// Dedicated QueryClient instance for Gutenberg editor context
-const editorQueryClient = new QueryClient({
-	defaultOptions: {
-		queries: {
-			refetchOnWindowFocus: false,
-			staleTime: 60 * 1000,
-			retry: 1
-		}
-	}
-});
 
 /**
  * Main per-page statistics panel embedded into the Gutenberg block editor Document/Post sidebar.

@@ -72,11 +72,20 @@ add_action( 'woocommerce_store_api_checkout_order_processed', 'burst_woocommerce
  *
  * Payment confirmation (gateway return, webhook, manual status change) runs
  * outside the visitor's request, so the uid and the statistic row of the
- * current hit are captured at creation time and kept in order meta.
+ * current hit are captured at creation time and kept in order meta. The link
+ * is temporary: it is removed once the order is recorded, or after a week by
+ * burst_woocommerce_purge_stale_attribution(). A cancelled order keeps it until
+ * then, because WC_Order::payment_complete() still accepts a cancelled order,
+ * for example when a gateway webhook arrives after the unpaid order timed out.
  *
  * @param \WC_Order $order The WooCommerce order.
  */
 function burst_woocommerce_store_visitor_attribution( WC_Order $order ): void {
+	// Without a listener nothing records the order, so no link is kept.
+	if ( ! has_action( 'burst_order_created' ) ) {
+		return;
+	}
+
 	$tracking = \Burst\burst_loader()->frontend->tracking;
 	$uid      = $tracking->get_burst_uid();
 
@@ -84,15 +93,23 @@ function burst_woocommerce_store_visitor_attribution( WC_Order $order ): void {
 		return;
 	}
 
+	// 0 while the visit is still in the high-traffic buffer; the order is then matched by uid when recorded.
 	$statistic    = $tracking->get_last_user_statistic( $uid );
 	$statistic_id = (int) ( $statistic['ID'] ?? 0 );
 
-	if ( 0 === $statistic_id ) {
-		return;
-	}
-
 	$order->update_meta_data( '_burst_uid', $uid );
 	$order->update_meta_data( '_burst_statistic_id', (string) $statistic_id );
+	$order->save_meta_data();
+}
+
+/**
+ * Remove the visitor attribution, so the order no longer links to the visit.
+ *
+ * @param \WC_Order $order The WooCommerce order.
+ */
+function burst_woocommerce_delete_visitor_attribution( WC_Order $order ): void {
+	$order->delete_meta_data( '_burst_uid' );
+	$order->delete_meta_data( '_burst_statistic_id' );
 	$order->save_meta_data();
 }
 
@@ -113,7 +130,7 @@ function burst_woocommerce_order_status_changed( int $order_id, string $from, st
 		return;
 	}
 
-	if ( 0 === (int) $order->get_meta( '_burst_statistic_id' ) ) {
+	if ( '' === (string) $order->get_meta( '_burst_uid' ) ) {
 		return;
 	}
 
@@ -162,7 +179,7 @@ function burst_woocommerce_record_order( WC_Order $order ): void {
 	do_action( 'burst_woocommerce_order_created', $data );
 
 	$order->update_meta_data( '_burst_order_recorded', '1' );
-	$order->save_meta_data();
+	burst_woocommerce_delete_visitor_attribution( $order );
 }
 
 /**
@@ -202,6 +219,8 @@ function burst_woocommerce_get_order_data( WC_Order $order ): array {
 			'platform'     => 'WC',
 			'uid'          => (string) $order->get_meta( '_burst_uid' ),
 			'statistic_id' => (int) $order->get_meta( '_burst_statistic_id' ),
+			// Checkout time, to find the visit when the order was stored before it was ingested.
+			'order_time'   => $order->get_date_created()?->getTimestamp() ?? 0,
 			'products'     => $products,
 		],
 		$order

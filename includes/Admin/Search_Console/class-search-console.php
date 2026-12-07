@@ -93,17 +93,52 @@ class Search_Console {
 		// Integrations_Settings adds at the default priority 10.
 		add_filter( 'burst_menu', [ $this, 'add_menu' ], 20 );
 		add_filter( 'burst_fields', [ $this, 'add_field' ] );
+		// Registered before the toggle check, so it also runs on the save that turns the feature off.
+		add_action( 'burst_after_save_field', [ $this, 'disconnect_when_disabled' ], 10, 2 );
 
 		if ( ! $this->get_option_bool( 'enable_search_console' ) ) {
+			// Covers a connection left behind while the feature is off: one made
+			// before the save hook existed, or one the save hook failed to remove.
+			add_action( 'burst_every_hour', [ $this, 'remove_connection' ] );
 			return;
 		}
 		( new Diagnostic_Logs() )->init();
 
-		add_filter( 'burst_do_action', [ $this, 'handle_do_action' ], 10, 2 );
+		add_filter( 'burst_do_action', [ $this, 'handle_do_action' ], 10, 3 );
 		add_filter( 'burst_get_action', [ $this, 'handle_get_action' ], 10, 2 );
 		add_filter( 'burst_localize_script', [ $this, 'add_to_localize_script' ] );
 
 		( new Sync() )->init();
+	}
+
+	/**
+	 * Remove the connection from this site when Search Console is switched off,
+	 * so a feature that is no longer used does not keep a refresh token around.
+	 * A removal that fails is tried again by the hourly cron, see init().
+	 *
+	 * Mixed $field_value: 'burst_after_save_field' fires for every settings field,
+	 * whose value type varies per field.
+	 *
+	 * @param string $field_id    Id of the saved settings field.
+	 * @param mixed  $field_value The saved value.
+	 */
+	public function disconnect_when_disabled( string $field_id, mixed $field_value ): void {
+		if ( 'enable_search_console' !== $field_id || (bool) $field_value ) {
+			return;
+		}
+		$this->remove_connection();
+	}
+
+	/**
+	 * Remove the stored tokens from this site, if there are any. The grant at
+	 * Google stays: revoking it would disconnect every other site on the same
+	 * Google account. The synced terms are kept, as on a disconnect.
+	 */
+	public function remove_connection(): void {
+		if ( 'disconnected' === $this->token_store()->status() ) {
+			return;
+		}
+		$this->disconnect();
 	}
 
 	/**
@@ -120,10 +155,11 @@ class Search_Console {
 	 * Handle write actions dispatched through burst/v1/do_action/{action}.
 	 * The dispatcher has already enforced manage capability + nonce.
 	 *
-	 * @param array  $output Default response payload.
-	 * @param string $action Action slug.
+	 * @param array  $output      Default response payload.
+	 * @param string $action      Action slug.
+	 * @param array  $action_data Request action_data payload.
 	 */
-	public function handle_do_action( array $output, string $action ): array {
+	public function handle_do_action( array $output, string $action, array $action_data = [] ): array {
 		if ( ! $this->user_can_manage() ) {
 			return $output;
 		}
@@ -131,7 +167,7 @@ class Search_Console {
 		return match ( $action ) {
 			'gsc_connect'    => $this->start_connect(),
 			'gsc_cancel'     => $this->cancel_connect(),
-			'gsc_disconnect' => $this->disconnect(),
+			'gsc_disconnect' => $this->handle_disconnect( $action_data ),
 			default          => $output,
 		};
 	}
@@ -306,21 +342,107 @@ class Search_Console {
 	}
 
 	/**
-	 * Revoke and delete the stored tokens.
-	 *
-	 * @return array{status:string}
+	 * Values of the `revoke` parameter that ask for a revoke, and that ask for none.
+	 * Anything else is refused: revoking ends the connection of every site on the
+	 * Google account, so it never follows from a value nobody chose.
 	 */
-	private function disconnect(): array {
-		$this->token_store()->revoke();
-		$this->token_store()->delete();
+	private const REVOKE_TRUE_VALUES  = [ true, 1, '1', 'true' ];
+	private const REVOKE_FALSE_VALUES = [ false, 0, '0', 'false' ];
+
+	/**
+	 * Validate the disconnect request and run it.
+	 *
+	 * @param array $action_data Request action_data payload; `revoke` is optional.
+	 * @return array{status:string,revoked?:bool,error?:string,message?:string}
+	 */
+	private function handle_disconnect( array $action_data ): array {
+		$revoke = $action_data['revoke'] ?? false;
+		if ( in_array( $revoke, self::REVOKE_TRUE_VALUES, true ) ) {
+			return $this->disconnect( true );
+		}
+		if ( in_array( $revoke, self::REVOKE_FALSE_VALUES, true ) ) {
+			return $this->disconnect( false );
+		}
+
+		return $this->disconnect_error(
+			'invalid_revoke',
+			__( 'Could not disconnect Google Search Console. Please try again.', 'burst-statistics' )
+		);
+	}
+
+	/**
+	 * Build the response for a disconnect that did not complete.
+	 *
+	 * @param string $error   Machine-readable error code.
+	 * @param string $message Translated message for the user.
+	 * @return array{status:string,error:string,message:string}
+	 */
+	private function disconnect_error( string $error, string $message ): array {
+		return [
+			'status'  => $this->token_store()->status(),
+			'error'   => $error,
+			'message' => $message,
+		];
+	}
+
+	/**
+	 * Delete the stored tokens locally, optionally revoking the Google OAuth grant.
+	 *
+	 * Google issues grants per account and OAuth client, so revoking on one site
+	 * disconnects every site sharing the same Google account.
+	 *
+	 * @param bool $revoke Whether to revoke the Google OAuth grant before deleting local tokens.
+	 * @return array{status:string,revoked?:bool,error?:string,message?:string}
+	 */
+	private function disconnect( bool $revoke = false ): array {
+		// Without a stored connection there is no grant to revoke (the site was
+		// disconnected in another tab), so the response must not claim a revoke.
+		$revoke = $revoke && 'disconnected' !== $this->token_store()->status();
+
+		if ( $revoke && ! $this->token_store()->revoke() ) {
+			$this->log( 'oauth.disconnect', 'error', 'Failed to revoke Google Search Console grant.' );
+			return $this->disconnect_error(
+				'revoke_failed',
+				__( 'Could not revoke Google Search Console access for all sites. Please try again, or disconnect this site only.', 'burst-statistics' )
+			);
+		}
+
+		if ( ! $this->token_store()->delete() ) {
+			$this->log( 'oauth.disconnect', 'error', 'Failed to delete local Google Search Console tokens.' );
+			if ( $revoke ) {
+				// The grant is gone at Google while the tokens are still stored here:
+				// record that, so the site does not keep reporting a live connection.
+				$this->token_store()->mark_grant_revoked();
+				return $this->disconnect_error(
+					'disconnect_failed',
+					__( 'Google Search Console access was revoked for all sites, but the connection could not be removed from this site. Please try again.', 'burst-statistics' )
+				);
+			}
+			return $this->disconnect_error(
+				'disconnect_failed',
+				__( 'Could not disconnect Google Search Console. Please try again.', 'burst-statistics' )
+			);
+		}
+
 		// Force the property to re-resolve on the next sync (the reconnect may use a
 		// different Google account), but keep the resolved property, sync cursor and
 		// fetched terms. resolve_property() resumes the daily increment when the same
 		// property resolves again, and clears the stale data + state when it differs.
 		$this->state_store()->clear_property_checked();
 		do_action( 'burst_gsc_disconnected' );
-		$this->log( 'oauth.disconnect', 'info', 'Google Search Console connection was disconnected.' );
-		return [ 'status' => 'disconnected' ];
+		$this->log(
+			'oauth.disconnect',
+			'info',
+			$revoke
+				? 'Google Search Console connection was disconnected and the Google grant was revoked.'
+				: 'Google Search Console connection was disconnected for this site.'
+		);
+
+		$payload = [ 'status' => 'disconnected' ];
+		if ( $revoke ) {
+			$payload['revoked'] = true;
+		}
+		return $payload;
 	}
 
 	/**
@@ -374,7 +496,7 @@ class Search_Console {
 	 * Status payload for the connect poll: the connection state plus whether the
 	 * current user's in-flight attempt failed.
 	 *
-	 * @return array{status:string,connect_failed:bool,property?:string,property_status?:string,site_url?:string,retry_at?:int}
+	 * @return array{status:string,connect_failed:bool,reconnect_reason?:string,property?:string,property_status?:string,site_url?:string,retry_at?:int}
 	 */
 	private function status_payload(): array {
 		$failed    = get_transient( self::FAIL_TRANSIENT );
@@ -388,6 +510,13 @@ class Search_Console {
 			'connect_failed' => $is_failed,
 		];
 
+		if ( 'needs-reconnect' === $status ) {
+			$reason = $this->token_store()->reconnect_reason();
+			if ( '' !== $reason ) {
+				$payload['reconnect_reason'] = $reason;
+			}
+		}
+
 		if ( 'connected' === $status ) {
 			// Property + match state are resolved and cached server-side by the sync
 			// (no API call here). The UI uses these to choose between the data table
@@ -398,25 +527,11 @@ class Search_Console {
 
 			$payload['property']        = 'none' === $state ? '' : $property;
 			$payload['property_status'] = $state;
-			$payload['site_url']        = $this->site_url_for_status();
+			$payload['site_url']        = trailingslashit( Sync::site_url() );
 			$payload['retry_at']        = $retry_at;
 		}
 
 		return $payload;
-	}
-
-	/**
-	 * Effective site URL used by property matching, for actionable settings copy.
-	 */
-	private function site_url_for_status(): string {
-		if ( defined( 'BURST_GSC_SITE_URL' ) && '' !== BURST_GSC_SITE_URL ) {
-			$url = BURST_GSC_SITE_URL;
-			if ( ! wp_parse_url( $url, PHP_URL_SCHEME ) ) {
-				$url = 'https://' . $url;
-			}
-			return trailingslashit( $url );
-		}
-		return trailingslashit( home_url() );
 	}
 
 	/**
@@ -517,7 +632,14 @@ class Search_Console {
 	 * @param array $data Localized script data.
 	 */
 	public function add_to_localize_script( array $data ): array {
-		$data['gsc_status'] = $this->token_store()->status();
+		$status             = $this->token_store()->status();
+		$data['gsc_status'] = $status;
+		if ( 'needs-reconnect' === $status ) {
+			$reason = $this->token_store()->reconnect_reason();
+			if ( '' !== $reason ) {
+				$data['gsc_reconnect_reason'] = $reason;
+			}
+		}
 		return $data;
 	}
 }

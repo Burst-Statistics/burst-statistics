@@ -2,6 +2,7 @@
 
 namespace Burst\Admin\Share\Services;
 
+use Burst\Frontend\Share\Viewer_Lockdown;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Save;
 use Burst\Traits\Sanitize;
@@ -698,6 +699,19 @@ class Share_Tokens {
 	}
 
 	/**
+	 * Explain why share links have no viewer account to sign in as.
+	 *
+	 * @return string The message shown to the user who creates the link.
+	 */
+	private function viewer_account_error_message(): string {
+		if ( get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN ) ) {
+			return __( 'The share link could not be created: a user account named burst_statistics_viewer already exists that Burst did not create, so Burst will not sign visitors in with it. Delete or rename that account, then create the link again. Do not give it a role: its email address may belong to someone else.', 'burst-statistics' );
+		}
+
+		return __( 'The share link could not be created: Burst could not create the burst_statistics_viewer user account. Check whether another account already uses its email address, then try again.', 'burst-statistics' );
+	}
+
+	/**
 	 * Add token creation to REST actions.
 	 *
 	 * @param array      $output The output array.
@@ -710,7 +724,13 @@ class Share_Tokens {
 			return $output;
 		}
 		if ( $action === 'get_share_token' ) {
-			$this->share->auth->create_viewer_user();
+			if ( ! $this->share->auth->create_viewer_user() ) {
+				// Without the viewer account a link would sign recipients in as
+				// whoever registered the login, or fail for every recipient.
+				return [
+					'message' => $this->viewer_account_error_message(),
+				];
+			}
 
 			$expiration    = isset( $data['expiration'] ) ? sanitize_text_field( $data['expiration'] ) : '7d';
 			$view_url      = isset( $data['view_url'] ) ? $this->sanitize_view_url( $data['view_url'] ) : '';

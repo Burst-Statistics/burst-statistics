@@ -92,8 +92,23 @@ class Tracking_Health {
 	 * Register hooks.
 	 */
 	public function init(): void {
-		add_action( 'burst_daily', [ $this, 'run_daily_check' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_action( 'burst_tracking_health_checked', [ $this, 'maybe_dispatch_notification' ] );
+	}
+
+	/**
+	 * Register Tracking Health daily job.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['tracking_health'] = [
+			'callback' => [ $this, 'run_daily_check' ],
+			'weight'   => 'light',
+			'order'    => 60,
+		];
+		return $jobs;
 	}
 
 	/**

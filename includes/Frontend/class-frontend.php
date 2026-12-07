@@ -105,7 +105,7 @@ class Frontend {
 		// reset clears an expired window), so they must run after the priority-10
 		// health check → diagnostics → summary email chain has read those errors.
 		add_action( 'burst_tracking_health_checked', [ $this, 'maybe_arm_debug_window' ], 20 );
-		add_action( 'burst_daily', [ $this, 'reset_expired_debug_window' ], 20 );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_action( 'template_redirect', [ $this, 'start_buffer' ] );
 		add_action( 'shutdown', [ $this, 'end_buffer' ], 999 );
 		$sessions = new Sessions();
@@ -492,6 +492,21 @@ class Frontend {
 	 */
 	private function debug_window_expired( array $window ): bool {
 		return (int) ( $window['armed_at'] ?? 0 ) + self::DEBUG_WINDOW_RETENTION < time();
+	}
+
+	/**
+	 * Register Frontend daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['reset_expired_debug_window'] = [
+			'callback' => [ $this, 'reset_expired_debug_window' ],
+			'weight'   => 'light',
+			'order'    => 70,
+		];
+		return $jobs;
 	}
 
 	/**
@@ -893,7 +908,7 @@ class Frontend {
 
 	/**
 	 * Enqueue the Burst block-editor integration script.
-	 * Adds a "Track clicks with a Burst Goal" inspector panel to supported blocks.
+	 * Adds a "Burst Goal" inspector panel to clickable blocks, or to all blocks unless the block_editor_goal_panel setting is "clickable".
 	 */
 	public function enqueue_burst_block_editor_assets(): void {
 		if ( ! $this->user_can_manage() ) {
@@ -1005,6 +1020,7 @@ class Frontend {
 				'active_block_goal_uids' => $active_block_goals,
 				'goals'                  => $goals_list,
 				'clickable_blocks'       => \Burst\Frontend\Goals\Goals::get_clickable_blocks(),
+				'panel_scope'            => 'clickable' === $this->get_option( 'block_editor_goal_panel', 'all' ) ? 'clickable' : 'all',
 			]
 		);
 

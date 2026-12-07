@@ -426,3 +426,72 @@ export function getPageWeightComparison(
 		text: sentences.join( ' ' )
 	};
 }
+
+/**
+ * Get the community comparison for the uptime percentage of the last 30 days.
+ *
+ * Most sites have no downtime in a month, so their percentiles all sit at
+ * 100% and cannot rank a site that had none either. Such a site reads which
+ * share of websites managed the same; a site with downtime gets its rank and
+ * the average.
+ *
+ * @param isSharingEnabled Whether the site shares anonymous usage data.
+ * @param communityData    The community data stored from the last telemetry sync.
+ * @param uptimePercent    The site's own uptime over the last 30 days, as a percentage.
+ * @return The icon state and tooltip text.
+ */
+// fallow-ignore-next-line complexity
+export function getUptimeComparison(
+	isSharingEnabled: boolean,
+	communityData: BurstCommunityData | null | undefined,
+	uptimePercent: number
+): CommunityComparison {
+	if ( ! isComparisonAvailable( isSharingEnabled, communityData, null ) ) {
+		return getUnavailableComparison( isSharingEnabled, null );
+	}
+
+	const distribution = communityData.uptime_percent;
+	const rank = distribution?.percentiles ? calculateCommunityRank( uptimePercent, distribution.percentiles, true ) : null;
+	const share = Number( distribution?.share_without_downtime );
+	const average = Number( distribution?.average );
+	if ( ! distribution || null === rank || ! Number.isFinite( share ) || ! Number.isFinite( average ) ) {
+		return getMissingMetricComparison();
+	}
+
+	const isFallback = isAllSitesFallback( communityData, 'uptime_percent' );
+	const peerGroupText = getPeerGroupText( communityData, isFallback );
+
+	if ( 100 <= uptimePercent ) {
+		return {
+			state: 'active',
+			text: sprintf(
+				isFallback ?
+
+					/* translators: %d: percentage of websites. */
+					__( 'No downtime in the last 30 days. %d%% of websites using Burst managed the same.', 'burst-statistics' ) :
+
+					/* translators: %d: percentage of websites. */
+					__( 'No downtime in the last 30 days. %d%% of websites with similar traffic managed the same.', 'burst-statistics' ),
+				Math.round( share )
+			) + ' ' + peerGroupText
+		};
+	}
+
+	// With every percentile at 100% the rank reads as average, while a site with downtime is below all of them.
+	const betterThanPercent = uptimePercent < Number( distribution.percentiles.p5 ) ? PERCENTILE_RANKS[0] : rank;
+
+	return {
+		state: 'active',
+		text: sprintf(
+			isFallback ?
+
+				/* translators: 1: percentage of websites, 2: average uptime percentage, e.g. "99.95". */
+				__( 'Your uptime is higher than that of %1$d%% of websites using Burst, which average %2$s%%.', 'burst-statistics' ) :
+
+				/* translators: 1: percentage of websites, 2: average uptime percentage, e.g. "99.95". */
+				__( 'Your uptime is higher than that of %1$d%% of websites with similar traffic, which average %2$s%%.', 'burst-statistics' ),
+			betterThanPercent,
+			String( parseFloat( average.toFixed( 2 ) ) )
+		) + ' ' + peerGroupText
+	};
+}

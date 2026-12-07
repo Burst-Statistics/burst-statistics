@@ -21,6 +21,7 @@ if ( ! defined( 'BURST_BUFFER_ENDPOINT' ) ) {
 }
 
 require_once __DIR__ . '/includes/base-path.php';
+require_once __DIR__ . '/includes/bot-regex.php';
 
 $burst_wp_path     = burst_find_wordpress_base_path();
 $burst_config_file = $burst_wp_path . 'burst-buffer-config.php';
@@ -117,29 +118,70 @@ if ( ! is_array( $burst_payload ) ) {
 }
 
 // Check 3: It contains a non-empty uid or fingerprint.
-$burst_uid         = isset( $burst_payload['uid'] ) ? trim( (string) $burst_payload['uid'] ) : '';
-$burst_fingerprint = isset( $burst_payload['fingerprint'] ) ? trim( (string) $burst_payload['fingerprint'] ) : '';
+$burst_uid         = is_string( $burst_payload['uid'] ?? null ) || is_int( $burst_payload['uid'] ?? null ) ? trim( (string) $burst_payload['uid'] ) : '';
+$burst_fingerprint = is_string( $burst_payload['fingerprint'] ?? null ) || is_int( $burst_payload['fingerprint'] ?? null ) ? trim( (string) $burst_payload['fingerprint'] ) : '';
 if ( '' === $burst_uid && '' === $burst_fingerprint ) {
 	http_response_code( 400 );
 	exit;
 }
 
+// Check 4: User-Agent is present and not an automated bot / CLI script.
+$burst_ua = (string) ( $_SERVER['HTTP_USER_AGENT'] ?? getenv( 'HTTP_USER_AGENT' ) );
+if ( burst_is_bot_user_agent( $burst_ua ) ) {
+	http_response_code( 400 );
+	exit;
+}
+
+// Preserve attribution in the visitor's request, before cron ingests the hit.
+// This endpoint loads neither wp-config.php nor plugins, so it applies the
+// session settings the site uses, as captured in the generated config.
+// Shared with Tracking, so both store the same value in the same session storage.
+require_once __DIR__ . '/includes/session-path.php';
+$burst_session_fingerprint = '' === $burst_uid ? burst_sanitize_fingerprint( $burst_fingerprint ) : '';
+if (
+	'' !== $burst_session_fingerprint
+	// Only the site decides whether the session is needed, never the request.
+	&& ( ! empty( $burst_config['has_ecommerce'] ) || ! empty( $burst_config['has_visit_goals'] ) )
+	&& 'no' !== ( $_COOKIE['burst_consent'] ?? '' )
+	// A save handler a plugin registers in PHP ('user') cannot run without WordPress.
+	&& 'user' !== ( $burst_config['session_save_handler'] ?? '' )
+) {
+	$burst_session_active = PHP_SESSION_ACTIVE === session_status();
+	if ( ! $burst_session_active ) {
+		// Passed to session_start(), which applies them to this session only.
+		$burst_session_options = [];
+		if ( ! empty( $burst_config['session_save_handler'] ) ) {
+			$burst_session_options['save_handler'] = (string) $burst_config['session_save_handler'];
+		}
+		if ( isset( $burst_config['session_save_path'] ) ) {
+			session_save_path( (string) $burst_config['session_save_path'] );
+		}
+		if ( ! empty( $burst_config['session_name'] ) ) {
+			session_name( (string) $burst_config['session_name'] );
+		}
+		// Decode the session as the site does, or PHP destroys data other plugins stored in it.
+		if ( ! empty( $burst_config['session_serialize_handler'] ) ) {
+			$burst_session_options['serialize_handler'] = (string) $burst_config['session_serialize_handler'];
+		}
+		// The same cookie, or the browser ends up with a second session cookie WordPress never reads.
+		if ( ! empty( $burst_config['session_cookie_params'] ) && is_array( $burst_config['session_cookie_params'] ) ) {
+			session_set_cookie_params( $burst_config['session_cookie_params'] );
+		}
+
+		if ( ! burst_session_save_path_is_usable( $burst_session_options['save_handler'] ?? '' ) && ! empty( $burst_config['session_fallback_path'] ) ) {
+			burst_use_session_fallback_path( (string) $burst_config['session_fallback_path'] );
+		}
+		$burst_session_active = @session_start( $burst_session_options );
+	}
+	if ( $burst_session_active ) {
+		$_SESSION['burst_fingerprint'] = $burst_session_fingerprint;
+		session_write_close();
+	}
+}
+
 // Extract the raw $_SERVER headers that Ip::get_ip_address() and GeoIP/CDN country lookups read.
-$burst_header_keys = [
-	'HTTP_CF_CONNECTING_IP',
-	'HTTP_TRUE_CLIENT_IP',
-	'HTTP_X_FORWARDED_FOR',
-	'HTTP_X_REAL_IP',
-	'HTTP_X_CLUSTER_CLIENT_IP',
-	'HTTP_CLIENT_IP',
-	'HTTP_CF_IPCOUNTRY',
-	'HTTP_X_VERCEL_IP_COUNTRY',
-	'HTTP_CLOUDFRONT_VIEWER_COUNTRY',
-	'HTTP_X_COUNTRY_CODE',
-	'HTTP_X_COUNTRY',
-	'HTTP_X_REAL_IP_COUNTRY',
-	'HTTP_USER_AGENT',
-];
+require_once __DIR__ . '/includes/buffer-request-headers.php';
+$burst_header_keys = BURST_BUFFER_REQUEST_HEADERS;
 
 $burst_headers = [];
 foreach ( $burst_header_keys as $burst_key ) {

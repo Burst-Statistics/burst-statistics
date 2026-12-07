@@ -86,6 +86,13 @@ class Burst_Onboarding {
 			return;
 		}
 
+		// The network admin has a page with the same slug (the Network overview).
+		// The wizard configures one site, so there it would open the main site's
+		// onboarding over the list of sites.
+		if ( is_network_admin() ) {
+			return;
+		}
+
 		// Bypass onboarding when the tour is requested, so the wizard never overlays the tour.
 		if ( Tour::is_tour_requested() ) {
 			return;
@@ -266,7 +273,13 @@ class Burst_Onboarding {
 	}
 
 	/**
-	 * Activate the license key
+	 * Activate the license key entered in the wizard.
+	 *
+	 * On a network the key becomes the network license where that applies, see
+	 * Licensing::activate_entered_license(); otherwise it is the license of the
+	 * site the wizard runs on.
+	 *
+	 * Side effects: sends license requests and stores the key.
 	 *
 	 * @param array                                                    $response The response array.
 	 * @param array{ license: string, email: string, password: string} $data The license data to activate.
@@ -276,10 +289,23 @@ class Burst_Onboarding {
 	 * } Result of activation, including success status and message.
 	 */
 	public function activate_license( array $response, array $data ): array {
-		$license = isset( $data['license'] ) ? sanitize_text_field( $data['license'] ) : false;
+		if ( ! $this->is_pro() ) {
+			// The wizard reads both keys of the answer.
+			return [
+				'success' => false,
+				'message' => '',
+			];
+		}
 
-		$this->update_option( 'license', $license );
-		$licensing           = new Licensing();
+		$license   = isset( $data['license'] ) ? sanitize_text_field( $data['license'] ) : '';
+		$licensing = new Licensing();
+		if ( ! $licensing->activate_entered_license( $license ) ) {
+			return [
+				'success' => false,
+				'message' => __( 'The license could not be activated right now. Please try again.', 'burst-statistics' ),
+			];
+		}
+
 		$output              = $licensing->license_notices();
 		$response            = [];
 		$response['success'] = $output['licenseStatus'] === 'valid';

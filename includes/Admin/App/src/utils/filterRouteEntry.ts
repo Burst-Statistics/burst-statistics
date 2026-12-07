@@ -51,22 +51,37 @@ const isSameFilters = ( a: Record<string, string>, b: Record<string, string> ): 
 	return keys.length === Object.keys( b ).length && keys.every( ( key ) => a[key] === b[key]);
 };
 
+const hasCampaignFocusOverride = ( urlFilters: Record<string, string>, search?: Search ): boolean => {
+	return Boolean( search && 'campaigns' === search.focus && urlFilters.utm_campaign );
+};
+
+const buildOverridePinned = ( state: HistoryState, urlFilters: Record<string, string>, search?: Search ): string[] => {
+	const base = state.overridePinned || [];
+	if ( ! hasCampaignFocusOverride( urlFilters, search ) ) {
+		return base;
+	}
+	return Array.from( new Set([ ...base, 'utm_campaign' ]) );
+};
+
 /**
  * Gets the filters to show when the filter pages are opened.
  *
  * @param urlFilters - Filters in the URL being opened.
  * @param state      - History state of the navigation.
+ * @param search     - Parsed search object of the route.
  *
  * @return The filters to put in the URL.
  */
-const getOpeningFilters = ( urlFilters: Record<string, string>, state: HistoryState ): Record<string, string> => {
+const getOpeningFilters = ( urlFilters: Record<string, string>, state: HistoryState, search?: Search ): Record<string, string> => {
 
 	// The tour runs on clean, default filters.
 	if ( useTourStore.getState().tourActive ) {
 		return urlFilters;
 	}
 
-	return resolveEntryFilters( urlFilters, useFiltersStore.getState().getSavedFilters(), getPinnedFilters(), state.overridePinned );
+	const overridePinned = buildOverridePinned( state, urlFilters, search );
+
+	return resolveEntryFilters( urlFilters, useFiltersStore.getState().getSavedFilters(), getPinnedFilters(), overridePinned );
 };
 
 /**
@@ -122,7 +137,7 @@ const buildSearch = ( search: Search, filters: Record<string, string>, dateParam
  */
 export const getFilterRouteSearch = ( search: Search, isOpening: boolean | null, state: HistoryState ): Search | null => {
 	const urlFilters = pickFilters( search );
-	const filters = isOpening ? getOpeningFilters( urlFilters, state ) : urlFilters;
+	const filters = isOpening ? getOpeningFilters( urlFilters, state, search ) : urlFilters;
 	const dateParams = getMissingDateParams( search );
 
 	if ( ! dateParams && isSameFilters( filters, urlFilters ) ) {

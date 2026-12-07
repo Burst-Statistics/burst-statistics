@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateEmailList } from './emailList';
+import { isValidEmail, validateEmailList } from './emailList';
 
 test( 'email addresses are checked for a plausible shape', () => {
 	assert.equal( validateEmailList([ 'admin@example.com', ' shop@example.com ' ]), true );
 	assert.equal( validateEmailList([ 'foo@' ]), 'One or more email addresses are invalid' );
 	assert.equal( validateEmailList([ 'no spaces@example.com' ]), 'One or more email addresses are invalid' );
+});
+
+test( 'a single address is checked with surrounding spaces ignored', () => {
+	assert.equal( isValidEmail( 'admin@example.com' ), true );
+	assert.equal( isValidEmail( ' admin@example.com ' ), true );
+	assert.equal( isValidEmail( 'admin@example' ), false );
+	assert.equal( isValidEmail( 'a b@example.com' ), false );
+	assert.equal( isValidEmail( '' ), false );
 });
 
 test( 'an empty list is only an error when the list is required', () => {

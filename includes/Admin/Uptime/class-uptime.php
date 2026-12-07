@@ -64,6 +64,33 @@ class Uptime {
 	public const DAILY_TEST_EMAIL_LIMIT = 3;
 
 	/**
+	 * Days a monitor must have run before its uptime joins the community benchmark.
+	 *
+	 * The service measures a younger monitor since its registration, so a
+	 * monitor of a week old reports 100% far more easily than one of a month.
+	 *
+	 * @var int
+	 */
+	private const BENCHMARK_MIN_DAYS = 30;
+
+	/**
+	 * Days a status from the service stays usable for the community benchmark.
+	 *
+	 * The daily maintenance fetches it every day; an older one means the
+	 * service stopped answering, so the site may no longer be measured.
+	 *
+	 * @var int
+	 */
+	private const BENCHMARK_MAX_STATUS_AGE_DAYS = 2;
+
+	/**
+	 * Statuses for which the service reports a measured uptime percentage.
+	 *
+	 * @var string[]
+	 */
+	private const MEASURED_STATUSES = [ 'good', 'warn', 'bad', 'down' ];
+
+	/**
 	 * Initialize uptime monitoring hooks.
 	 */
 	public function init(): void {
@@ -72,7 +99,22 @@ class Uptime {
 		add_filter( 'burst_fieldvalue', [ $this, 'filter_fieldvalue' ], 10, 3 );
 		add_filter( 'burst_today_data', [ $this, 'filter_today_data' ] );
 		add_filter( 'burst_uptime_status', [ $this, 'get_status' ] );
-		add_action( 'burst_daily', [ $this, 'daily_maintenance' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
+	}
+
+	/**
+	 * Register Uptime daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['uptime_daily_maintenance'] = [
+			'callback' => [ $this, 'daily_maintenance' ],
+			'weight'   => 'light',
+			'order'    => 90,
+		];
+		return $jobs;
 	}
 
 	/**
@@ -295,6 +337,9 @@ class Uptime {
 
 		if ( 200 !== $status ) {
 			if ( 400 === $status ) {
+				// The service has no confirmed address, while the cached status may still show one,
+				// e.g. after an unsubscribe. Refresh it, so the admin shows the address's real state.
+				$this->get_status( true );
 				return self::error_response( 400, __( 'Confirm an address first.', 'burst-statistics' ) );
 			}
 			return self::error_response( 0 === $status ? 502 : $status, __( 'Could not send test email.', 'burst-statistics' ) );
@@ -392,6 +437,8 @@ class Uptime {
 			$refreshed = $this->fetch_remote_status();
 			if ( ! empty( $refreshed ) ) {
 				$refreshed['cached_at'] = $now;
+				// Unlike cached_at, only set when the service answered.
+				$refreshed['fetched_at'] = $now;
 				Admin_Options::update( Admin_Option_Category::NOTIFICATIONS, 'uptime_status', $refreshed );
 				$cached = $refreshed;
 			} else {
@@ -405,25 +452,27 @@ class Uptime {
 		$register_error = $this->current_registration_error( $cached );
 
 		$data = [
-			'enabled'         => true,
-			'status'          => $status,
-			'tier'            => $is_pro ? 'pro' : 'free',
-			'canManage'       => $can_manage,
-			'notice'          => 'none',
-			'registeredUrl'   => $registered_url,
-			'uptimePercent'   => ! empty( $cached['uptimePercent'] ) ? (string) $cached['uptimePercent'] : '100%',
-			'emails'          => $can_manage && ! empty( $cached['emails'] ) && is_array( $cached['emails'] ) ? $cached['emails'] : [],
-			'incidents'       => ! empty( $cached['incidents'] ) && is_array( $cached['incidents'] ) ? $cached['incidents'] : [],
-			'lastCheck'       => ! empty( $cached['lastCheck'] ) ? (string) $cached['lastCheck'] : '',
-			'lastCheckCause'  => self::last_check_cause( $cached ),
-			'dailyDowntime'   => self::daily_downtime( $cached ),
+			'enabled'          => true,
+			'status'           => $status,
+			'tier'             => $is_pro ? 'pro' : 'free',
+			'canManage'        => $can_manage,
+			'notice'           => 'none',
+			'registeredUrl'    => $registered_url,
+			'uptimePercent'    => ! empty( $cached['uptimePercent'] ) ? (string) $cached['uptimePercent'] : '100%',
+			'emails'           => $can_manage && ! empty( $cached['emails'] ) && is_array( $cached['emails'] ) ? $cached['emails'] : [],
+			'incidents'        => ! empty( $cached['incidents'] ) && is_array( $cached['incidents'] ) ? $cached['incidents'] : [],
+			'lastCheck'        => ! empty( $cached['lastCheck'] ) ? (string) $cached['lastCheck'] : '',
+			'lastCheckCause'   => self::last_check_cause( $cached ),
+			'dailyDowntime'    => self::daily_downtime( $cached ),
 			// When the service computed the days; a cached copy is shown later, so the bar anchors to this time.
-			'dailyDowntimeAt' => isset( $cached['dailyDowntimeAt'] ) && false !== strtotime( (string) $cached['dailyDowntimeAt'] ) ? (string) $cached['dailyDowntimeAt'] : '',
-			'checkInterval'   => self::check_interval( $cached, $is_pro ),
-			'testsSentToday'  => $tests_sent_today,
-			'testEmailLimit'  => self::DAILY_TEST_EMAIL_LIMIT,
-			'registerError'   => $can_manage ? self::registration_error_message( $register_error ) : '',
-			'canRetry'        => $can_manage && '' !== $register_error && 'confirmation_limit' !== $register_error,
+			'dailyDowntimeAt'  => isset( $cached['dailyDowntimeAt'] ) && false !== strtotime( (string) $cached['dailyDowntimeAt'] ) ? (string) $cached['dailyDowntimeAt'] : '',
+			'checkInterval'    => self::check_interval( $cached, $is_pro ),
+			'testsSentToday'   => $tests_sent_today,
+			'testEmailLimit'   => self::DAILY_TEST_EMAIL_LIMIT,
+			'registerError'    => $can_manage ? self::registration_error_message( $register_error ) : '',
+			'canRetry'         => $can_manage && '' !== $register_error && 'confirmation_limit' !== $register_error,
+			// Null until the percentage can be compared with other sites, see get_benchmark_percent().
+			'benchmarkPercent' => $this->get_benchmark_percent(),
 		];
 
 		return apply_filters( 'burst_uptime_status_data', $data );
@@ -458,15 +507,116 @@ class Uptime {
 	 * @param array<string, mixed> $cached Cached status; mixed values per the service's JSON, explained per AGENTS.md.
 	 */
 	private static function has_pending_email( array $cached ): bool {
+		return 0 < self::count_emails_in_state( $cached, 'pending' );
+	}
+
+	/**
+	 * Count the addresses in the cached status that are in one state, such as 'pending' or 'confirmed'.
+	 *
+	 * @param array<string, mixed> $cached Cached status; mixed values per the service's JSON, explained per AGENTS.md.
+	 * @param string               $state  State reported by the service.
+	 * @return int Number of addresses in that state.
+	 */
+	private static function count_emails_in_state( array $cached, string $state ): int {
 		if ( empty( $cached['emails'] ) || ! is_array( $cached['emails'] ) ) {
-			return false;
+			return 0;
 		}
+		$count = 0;
 		foreach ( $cached['emails'] as $item ) {
-			if ( is_array( $item ) && 'pending' === ( $item['state'] ?? '' ) ) {
-				return true;
+			if ( is_array( $item ) && $state === ( $item['state'] ?? '' ) ) {
+				++$count;
 			}
 		}
-		return false;
+		return $count;
+	}
+
+	/**
+	 * The monitor's state for the anonymous usage data, read from what is stored.
+	 *
+	 * Never calls the service: the usage data is collected from cron, and a
+	 * status that is a few minutes old says enough about whether the monitor
+	 * works. Only states and counts, never an address or the site id.
+	 *
+	 * @return array{uptime_monitoring: bool, uptime_registered: bool, uptime_status: string, uptime_register_error: string, uptime_email_recipients: int, uptime_confirmed_recipients: int}
+	 */
+	public function get_usage_state(): array {
+		$enabled    = $this->get_option_bool( 'uptime_monitoring', false );
+		$recipients = $this->get_option( 'uptime_email_recipients', [] );
+		$cached     = Admin_Options::get( Admin_Option_Category::NOTIFICATIONS, 'uptime_status', [] );
+		$cached     = is_array( $cached ) ? $cached : [];
+		// A clone keeps production's site id and status, but is not monitored itself.
+		$is_monitored = $enabled && ! $this->is_staging_clone();
+
+		$status = $enabled ? 'clone' : 'off';
+		if ( $is_monitored ) {
+			// The endpoint accepts at most 30 characters; a longer status from the service would reject the whole send.
+			$status = ! empty( $cached['status'] ) ? substr( sanitize_key( (string) $cached['status'] ), 0, 30 ) : 'checking';
+		}
+
+		return [
+			'uptime_monitoring'           => $enabled,
+			// The service gives a site id once the site is registered.
+			'uptime_registered'           => $is_monitored && '' !== (string) Admin_Options::get( Admin_Option_Category::NOTIFICATIONS, 'uptime_site_id', '' ),
+			'uptime_status'               => $status,
+			'uptime_register_error'       => $is_monitored ? substr( sanitize_key( (string) Admin_Options::get( Admin_Option_Category::NOTIFICATIONS, 'uptime_register_error', '' ) ), 0, 40 ) : '',
+			'uptime_email_recipients'     => is_array( $recipients ) ? count( $recipients ) : 0,
+			'uptime_confirmed_recipients' => $is_monitored ? self::count_emails_in_state( $cached, 'confirmed' ) : 0,
+		];
+	}
+
+	/**
+	 * The uptime percentage over the last 30 days for the community benchmark, read from what is stored.
+	 *
+	 * Never calls the service, like get_usage_state(). Null when the site has
+	 * no monitor with a measured percentage, the monitor is younger than
+	 * BENCHMARK_MIN_DAYS, or the service has not answered for
+	 * BENCHMARK_MAX_STATUS_AGE_DAYS.
+	 *
+	 * @return float|null Percentage from 0 to 100, or null when there is nothing to compare.
+	 */
+	public function get_benchmark_percent(): ?float {
+		if ( ! $this->get_option_bool( 'uptime_monitoring', false ) || $this->is_staging_clone() ) {
+			return null;
+		}
+
+		$monitored_since = (int) Admin_Options::get( Admin_Option_Category::NOTIFICATIONS, 'uptime_monitored_since', 0 );
+		if ( $monitored_since <= 0 || time() - $monitored_since < self::BENCHMARK_MIN_DAYS * DAY_IN_SECONDS ) {
+			return null;
+		}
+
+		$cached = Admin_Options::get( Admin_Option_Category::NOTIFICATIONS, 'uptime_status', [] );
+		if ( ! is_array( $cached ) || ! in_array( $cached['status'] ?? '', self::MEASURED_STATUSES, true ) ) {
+			return null;
+		}
+
+		// A failed fetch keeps the old status, which would otherwise be shared for a site that is no longer measured.
+		$fetched_at = isset( $cached['fetched_at'] ) ? (int) $cached['fetched_at'] : 0;
+		if ( time() - $fetched_at > self::BENCHMARK_MAX_STATUS_AGE_DAYS * DAY_IN_SECONDS ) {
+			return null;
+		}
+
+		// The service sends the percentage as text, such as "99.95%".
+		$percent = isset( $cached['uptimePercent'] ) && is_string( $cached['uptimePercent'] ) ? rtrim( trim( $cached['uptimePercent'] ), '%' ) : '';
+		if ( ! is_numeric( $percent ) ) {
+			return null;
+		}
+
+		return round( min( 100.0, max( 0.0, (float) $percent ) ), 2 );
+	}
+
+	/**
+	 * Remembers when this site's monitor started, unless that is already known.
+	 *
+	 * The service does not report the start, and a monitor from before this
+	 * was stored has none, so the daily maintenance starts the count for it.
+	 *
+	 * Side effect: writes the `uptime_monitored_since` admin option.
+	 */
+	private function store_monitored_since(): void {
+		if ( (int) Admin_Options::get( Admin_Option_Category::NOTIFICATIONS, 'uptime_monitored_since', 0 ) > 0 ) {
+			return;
+		}
+		Admin_Options::update( Admin_Option_Category::NOTIFICATIONS, 'uptime_monitored_since', time() );
 	}
 
 	/**
@@ -625,6 +775,8 @@ class Uptime {
 			$token = wp_generate_password( 32, false );
 			// Standalone option with autoload => false, as required by AGENTS.md.
 			update_option( 'burst_uptime_token', $token, false );
+			// A new token starts a new monitor, so a start time copied from production or left by an earlier one no longer applies.
+			Admin_Options::delete( Admin_Option_Category::NOTIFICATIONS, 'uptime_monitored_since' );
 		}
 
 		$site_url   = home_url();
@@ -668,9 +820,12 @@ class Uptime {
 		if ( is_array( $body ) ) {
 			$this->store_site_id( $body );
 			$body['cached_at'] = time();
+			// The service answered, as in get_status(): a tier sync must not make the status look stale.
+			$body['fetched_at'] = $body['cached_at'];
 			Admin_Options::update( Admin_Option_Category::NOTIFICATIONS, 'uptime_status', $body );
 		}
 		Admin_Options::update( Admin_Option_Category::NOTIFICATIONS, 'uptime_registered_url', untrailingslashit( $site_url ) );
+		$this->store_monitored_since();
 		$this->store_registration_error( is_array( $body ) && self::is_confirmation_withheld( $body, $primary ) ? 'confirmation_limit' : '' );
 		return true;
 	}
@@ -836,6 +991,7 @@ class Uptime {
 		Admin_Options::delete( Admin_Option_Category::NOTIFICATIONS, 'uptime_pending_deactivation' );
 		Admin_Options::delete( Admin_Option_Category::NOTIFICATIONS, 'uptime_register_error' );
 		Admin_Options::delete( Admin_Option_Category::NOTIFICATIONS, 'uptime_tier_sync' );
+		Admin_Options::delete( Admin_Option_Category::NOTIFICATIONS, 'uptime_monitored_since' );
 	}
 
 	/**
@@ -931,18 +1087,18 @@ class Uptime {
 
 		$normalized_new = array_map( 'strtolower', array_map( 'trim', $new_emails ) );
 
-		// Added emails.
+		// Remove first: the service refuses an address while the site is at its cap, so a
+		// replaced address would otherwise be refused and the site left without any.
+		$removed = array_diff( $old, $normalized_new );
+		foreach ( $removed as $email ) {
+			$this->remote_request( '/remove-email', 'DELETE', [ 'email' => $email ] );
+		}
+
 		$added = array_diff( $normalized_new, $old );
 		foreach ( $added as $email ) {
 			if ( is_email( $email ) ) {
 				$this->remote_request( '/add-email', 'POST', [ 'email' => $email ] );
 			}
-		}
-
-		// Removed emails.
-		$removed = array_diff( $old, $normalized_new );
-		foreach ( $removed as $email ) {
-			$this->remote_request( '/remove-email', 'DELETE', [ 'email' => $email ] );
 		}
 	}
 
@@ -1090,6 +1246,12 @@ class Uptime {
 
 		$this->get_status( true );
 		$this->maybe_sync_tier();
+
+		// Only a registered site is monitored. The registered URL is stored when the service accepts the
+		// registration; the token is stored before that, so a failed registration has one too.
+		if ( '' !== (string) Admin_Options::get( Admin_Option_Category::NOTIFICATIONS, 'uptime_registered_url', '' ) ) {
+			$this->store_monitored_since();
+		}
 	}
 
 	/**

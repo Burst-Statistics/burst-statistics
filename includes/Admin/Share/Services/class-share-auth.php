@@ -26,17 +26,24 @@ class Share_Auth {
 	}
 
 	/**
-	 * Validate and fix burst_statistics_viewer user.
-	 * Ensures user has ONLY burst_viewer role and ONLY view_burst_statistics capability.
+	 * Validate and fix the viewer account.
+	 *
+	 * Strips every role and capability an administrator added to Burst's own
+	 * viewer account, so it keeps only the burst_viewer role and the
+	 * view_burst_statistics capability. An account someone else registered
+	 * under the viewer login is never Burst's viewer (see get_viewer_account()),
+	 * so it is left alone: converting it would hand the burst_viewer role to an
+	 * account whose email address belongs to an outsider.
+	 *
+	 * Side effects: may remove roles and capabilities from the viewer account.
 	 */
 	public function lock_viewer_user_capabilities(): void {
 		if ( ! self::is_shareable_link_viewer() ) {
 			return;
 		}
 
-		$username = Viewer_Lockdown::VIEWER_LOGIN;
-		$user     = get_user_by( 'login', $username );
-		if ( ! $user ) {
+		$user = $this->get_viewer_account();
+		if ( null === $user ) {
 			return;
 		}
 
@@ -69,47 +76,143 @@ class Share_Auth {
 				$user->remove_cap( $cap );
 			}
 
+			Capability::add_viewer_role();
 			$user->add_role( 'burst_viewer' );
-			// This site only: the viewer role is set up per site, by that site's own manager.
-			Capability::add_capability( 'view', [ 'burst_viewer' ], false );
 		}
 	}
 
 	/**
-	 * If the viewer user does not exist, create it.
+	 * Make sure Burst's viewer account exists and can view this site's statistics.
+	 *
+	 * An existing account is only used when it is Burst's own viewer (see
+	 * get_viewer_account()). Where visitors can register, anyone can claim the
+	 * public login burst_statistics_viewer before Burst creates its account;
+	 * that account is never adopted.
+	 *
+	 * On multisite the account is one network user, but roles are per site:
+	 * a site that creates its first share link after another site did needs
+	 * the existing account added with the burst_viewer role, or the share
+	 * link signs the visitor in without access.
+	 *
+	 * Side effects: creates the burst_viewer role on this site, and creates the
+	 * viewer user or adds it to this site.
+	 *
+	 * @return bool True when share links have a viewer account to sign in as.
 	 */
-	public function create_viewer_user(): void {
+	public function create_viewer_user(): bool {
 		if ( ! $this->user_can_manage() ) {
+			return false;
+		}
+
+		Capability::add_viewer_role();
+
+		if ( get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN ) ) {
+			$viewer = $this->get_viewer_account();
+			if ( null === $viewer ) {
+				return false;
+			}
+
+			self::add_viewer_to_current_site( $viewer );
+			return true;
+		}
+
+		$profile = $this->get_viewer_profile_fields();
+		$user_id = wp_insert_user(
+			[
+				'user_login'           => Viewer_Lockdown::VIEWER_LOGIN,
+				'user_pass'            => wp_generate_password( 64, true, true ),
+				'user_email'           => 'noreply@' . wp_parse_url( home_url(), PHP_URL_HOST ),
+				'user_url'             => $profile['user_url'],
+				'description'          => $profile['description'],
+				'role'                 => 'burst_viewer',
+				'show_admin_bar_front' => 'false',
+			]
+		);
+
+		return ! is_wp_error( $user_id );
+	}
+
+	/**
+	 * Make Burst's viewer account a viewer of the current site.
+	 *
+	 * On a network the account joins this site when it is not a member yet.
+	 * When it already is one with another role, or none (a site admin changed
+	 * it), it gets the burst_viewer role back: lock_viewer_user_capabilities()
+	 * only corrects users that still have that role.
+	 * Only pass the account get_viewer_account() returns: an account someone
+	 * else registered under the viewer login must never get the role.
+	 * Side effect: adds the user to this site or resets its role on this site.
+	 *
+	 * @param \WP_User $user The viewer account.
+	 */
+	public static function add_viewer_to_current_site( \WP_User $user ): void {
+		if ( is_multisite() && ! is_user_member_of_blog( $user->ID ) ) {
+			add_user_to_blog( get_current_blog_id(), $user->ID, 'burst_viewer' );
 			return;
 		}
 
-		$username = Viewer_Lockdown::VIEWER_LOGIN;
-		$user     = get_user_by( 'login', $username );
-		if ( ! $user ) {
-			if ( get_role( 'burst_viewer' ) === null ) {
-				add_role(
-					'burst_viewer',
-					__( 'Burst Statistics Viewer', 'burst-statistics' ),
-					// No capabilities needed for frontend-only.
-					[]
-				);
+		// Roles of this site: on a network the object may hold another site's.
+		$site_user = new \WP_User( $user->ID, '', get_current_blog_id() );
+		if ( [ 'burst_viewer' ] !== array_values( $site_user->roles ) ) {
+			$site_user->set_role( 'burst_viewer' );
+		}
+	}
+
+	/**
+	 * Get Burst's own viewer account.
+	 *
+	 * The login burst_statistics_viewer is public, so the login alone does not
+	 * identify the account: where visitors can register, anyone can claim it
+	 * before Burst creates its own. The account only counts as the viewer when
+	 * it holds the burst_viewer role on at least one site, which only Burst or
+	 * an administrator can give it. On multisite the viewer is one network user
+	 * that holds the role on the site that created it, so the roles of every
+	 * site count, not only those of the current site.
+	 *
+	 * @return \WP_User|null The viewer account, or null when there is none Burst can use.
+	 */
+	public function get_viewer_account(): ?\WP_User {
+		$user = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
+		if ( ! $user instanceof \WP_User ) {
+			return null;
+		}
+
+		return $this->holds_viewer_role_on_any_site( $user ) ? $user : null;
+	}
+
+	/**
+	 * Whether a user holds the burst_viewer role on any site.
+	 *
+	 * On multisite the roles of each site are stored in the user meta key
+	 * {base_prefix}{blog_id}_capabilities ({base_prefix}capabilities for the
+	 * main site), so the user meta is read instead of switching to every site.
+	 *
+	 * @param \WP_User $user The user to check.
+	 * @return bool True when the user has the burst_viewer role on at least one site.
+	 */
+	private function holds_viewer_role_on_any_site( \WP_User $user ): bool {
+		if ( in_array( 'burst_viewer', (array) $user->roles, true ) ) {
+			return true;
+		}
+
+		if ( ! is_multisite() ) {
+			return false;
+		}
+
+		global $wpdb;
+		$pattern = '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '(\d+_)?capabilities$/';
+		foreach ( get_user_meta( $user->ID ) as $key => $values ) {
+			if ( 1 !== preg_match( $pattern, (string) $key ) ) {
+				continue;
 			}
 
-			$profile = $this->get_viewer_profile_fields();
-			wp_insert_user(
-				[
-					'user_login'           => $username,
-					'user_pass'            => wp_generate_password( 64, true, true ),
-					'user_email'           => 'noreply@' . wp_parse_url( home_url(), PHP_URL_HOST ),
-					'user_url'             => $profile['user_url'],
-					'description'          => $profile['description'],
-					'role'                 => 'burst_viewer',
-					'show_admin_bar_front' => 'false',
-				]
-			);
-			// This site only: the viewer role is set up per site, by that site's own manager.
-			Capability::add_capability( 'view', [ 'burst_viewer' ], false );
+			$caps = maybe_unserialize( $values[0] ?? '' );
+			if ( is_array( $caps ) && ! empty( $caps['burst_viewer'] ) ) {
+				return true;
+			}
 		}
+
+		return false;
 	}
 
 	/**
@@ -134,8 +237,8 @@ class Share_Auth {
 	 * Only fills empty fields so a manually edited profile is left untouched.
 	 */
 	public function backfill_viewer_profile(): void {
-		$user = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
-		if ( ! $user ) {
+		$user = $this->get_viewer_account();
+		if ( null === $user ) {
 			return;
 		}
 
@@ -154,19 +257,14 @@ class Share_Auth {
 	}
 
 	/**
-	 * Get the viewer user.
+	 * Get the ID of Burst's viewer account.
 	 *
-	 * @return int The User ID of the viewer user.
+	 * @return int The user ID of the viewer account, 0 when there is none Burst can use.
 	 */
 	public function get_viewer_user(): int {
-		$username = Viewer_Lockdown::VIEWER_LOGIN;
-		$user     = get_user_by( 'login', $username );
+		$user = $this->get_viewer_account();
 
-		if ( ! $user ) {
-			return 0;
-		}
-
-		return $user->ID;
+		return null === $user ? 0 : $user->ID;
 	}
 
 	/**
@@ -181,8 +279,8 @@ class Share_Auth {
 	 * Side effects: updates the viewer user and destroys its sessions.
 	 */
 	public function reset_viewer_account(): void {
-		$user = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
-		if ( ! $user ) {
+		$user = $this->get_viewer_account();
+		if ( null === $user ) {
 			return;
 		}
 
@@ -222,8 +320,8 @@ class Share_Auth {
 	 * wp_set_auth_cookie(), so they never need the password.
 	 */
 	public function cleanup_viewer_sessions(): void {
-		$user = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
-		if ( ! $user ) {
+		$user = $this->get_viewer_account();
+		if ( null === $user ) {
 			return;
 		}
 

@@ -11,8 +11,13 @@ class Search {
 	use Helper;
 
 	/**
+	 * Seconds after a search in which a ranking from another request still belongs to it.
+	 */
+	private const RANKING_WINDOW = 2 * MINUTE_IN_SECONDS;
+
+	/**
 	 * ID of the burst_statistics_searches row written for the last logged search
-	 * in this request, so a later SmartMatch ranking can be attached to it.
+	 * in this request, so a SmartMatch ranking in the same request can be attached to it.
 	 */
 	private int $last_link_id = 0;
 
@@ -33,6 +38,35 @@ class Search {
 	}
 
 	/**
+	 * Whether a Search instance already listens for created statistics.
+	 *
+	 * The tracker registers the listener on demand, because the beacon endpoint
+	 * loads without the frontend. Reads the hook table instead of keeping a flag,
+	 * so a listener removed by other code is registered again.
+	 *
+	 * @return bool True when link_pending_search() is hooked on burst_after_create_statistic.
+	 */
+	public static function has_pending_search_listener(): bool {
+		global $wp_filter;
+
+		$hook = $wp_filter['burst_after_create_statistic'] ?? null;
+		if ( ! $hook instanceof \WP_Hook ) {
+			return false;
+		}
+
+		foreach ( $hook->callbacks as $callbacks ) {
+			foreach ( $callbacks as $callback ) {
+				$function = $callback['function'] ?? null;
+				if ( is_array( $function ) && ( $function[0] ?? null ) instanceof self && 'link_pending_search' === ( $function[1] ?? '' ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Store the post SmartMatch showed for the search logged in this request.
 	 *
 	 * NULL (untouched) means no suggestion was computed, 0 means the AI found
@@ -46,11 +80,7 @@ class Search {
 	 * mixed: action callback for a third-party hook; the arguments are validated here.
 	 */
 	public function record_smartmatch_suggestion( mixed $ids, mixed $search_term ): void {
-		if ( $this->last_link_id <= 0 || ! is_string( $search_term ) ) {
-			return;
-		}
-
-		if ( $this->sanitize_search_term( $search_term ) !== $this->last_search_term ) {
+		if ( ! is_string( $search_term ) ) {
 			return;
 		}
 
@@ -59,16 +89,104 @@ class Search {
 			return;
 		}
 
+		$search_term = $this->sanitize_search_term( $search_term );
+		$search_id   = $this->find_search_id( $search_term );
+		$link_id     = $search_id > 0 ? $this->get_ranked_link_id( $search_term, $search_id ) : 0;
+		if ( $link_id <= 0 ) {
+			return;
+		}
+
 		global $wpdb;
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->update(
 			$wpdb->prefix . 'burst_statistics_searches',
 			[ 'suggested_post_id' => $suggested_post_id ],
-			[ 'ID' => $this->last_link_id ],
+			// The row may have moved on to a longer term while the AI was ranking.
+			[
+				'ID'        => $link_id,
+				'search_id' => $search_id,
+			],
 			[ '%d' ],
-			[ '%d' ]
+			[ '%d', '%d' ]
 		);
 		// phpcs:enable
+	}
+
+	/**
+	 * Find the search row a SmartMatch ranking belongs to.
+	 *
+	 * A live search asks for its results and its suggestion in two requests, so
+	 * the request that ranks may not have logged a search itself. The visitor's
+	 * most recent search is used then, when it is for the ranked term.
+	 *
+	 * @param string $search_term Sanitized term SmartMatch ranked.
+	 * @param int    $search_id   ID of that term in burst_searches.
+	 * @return int ID of the burst_statistics_searches row, 0 when there is none.
+	 */
+	private function get_ranked_link_id( string $search_term, int $search_id ): int {
+		if ( $this->last_link_id > 0 ) {
+			return $search_term === $this->last_search_term ? $this->last_link_id : 0;
+		}
+
+		$statistic_id = $this->get_visitor_statistic_id();
+		if ( $statistic_id === 0 ) {
+			return 0;
+		}
+
+		// Compare ids: the database stores "Invoice" and "invoice" as one term.
+		$recent_search = $this->get_recent_search( $statistic_id, time() - self::RANKING_WINDOW );
+		if ( $recent_search === null || $recent_search['search_id'] !== $search_id ) {
+			return 0;
+		}
+
+		return $recent_search['link_id'];
+	}
+
+	/**
+	 * Get the ID of the current visitor's latest statistic.
+	 *
+	 * @return int The statistic ID, 0 when the visitor has no recent hit.
+	 */
+	private function get_visitor_statistic_id(): int {
+		$burst_uid = $this->get_burst_uid();
+		$statistic = $burst_uid !== '' ? burst_loader()->frontend->tracking->get_last_user_statistic( $burst_uid ) : [];
+
+		return isset( $statistic['ID'] ) ? (int) $statistic['ID'] : 0;
+	}
+
+	/**
+	 * Get the latest search logged for a statistic.
+	 *
+	 * @param int $statistic_id The statistic ID.
+	 * @param int $since        Timestamp the search was logged at or after.
+	 * @return array{link_id: int, search_id: int, search: string}|null The search, or null when there is none.
+	 */
+	private function get_recent_search( int $statistic_id, int $since ): ?array {
+		global $wpdb;
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT ss.ID AS link_id, ss.search_id, s.search
+				FROM {$wpdb->prefix}burst_statistics_searches ss
+				INNER JOIN {$wpdb->prefix}burst_searches s ON s.ID = ss.search_id
+				WHERE ss.statistic_id = %d AND ss.created >= %d
+				ORDER BY ss.created DESC, ss.ID DESC
+				LIMIT 1",
+				$statistic_id,
+				$since
+			)
+		);
+		// phpcs:enable
+
+		if ( ! $row ) {
+			return null;
+		}
+
+		return [
+			'link_id'   => (int) $row->link_id,
+			'search_id' => (int) $row->search_id,
+			'search'    => (string) $row->search,
+		];
 	}
 
 	/**
@@ -159,11 +277,7 @@ class Search {
 			? $query->found_posts
 			: count( $posts );
 
-		$burst_uid    = $this->get_burst_uid();
-		$statistic    = $burst_uid !== '' ? burst_loader()->frontend->tracking->get_last_user_statistic( $burst_uid ) : [];
-		$statistic_id = isset( $statistic['ID'] ) ? (int) $statistic['ID'] : 0;
-
-		$this->record_search( $statistic_id, $search_term, $result_count );
+		$this->record_search( $this->get_visitor_statistic_id(), $search_term, $result_count );
 
 		return $posts;
 	}
@@ -230,44 +344,23 @@ class Search {
 	private function log_search( int $statistic_id, string $search_term, int $result_count ): int {
 		global $wpdb;
 
-		$now = time();
-
+		$now          = time();
 		$merge_window = (int) apply_filters( 'burst_search_merge_window', 2 * MINUTE_IN_SECONDS );
 		$merged_id    = 0;
 
-		// Only attempt merge for linked (non-pending) rows; pending rows (statistic_id = 0)
-		// have no reliable identity to merge against.
-		if ( $merge_window > 0 && $statistic_id > 0 ) {
-			$threshold = $now - $merge_window;
-
-			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$candidate = $wpdb->get_row(
-				$wpdb->prepare(
-					"SELECT ss.ID AS link_id, ss.search_id AS old_search_id, s.search AS old_search
-					FROM {$wpdb->prefix}burst_statistics_searches ss
-					INNER JOIN {$wpdb->prefix}burst_searches s ON s.ID = ss.search_id
-					WHERE ss.statistic_id = %d AND ss.created >= %d
-					ORDER BY ss.created DESC, ss.ID DESC
-					LIMIT 1",
-					$statistic_id,
-					$threshold
-				)
+		// Only linked rows can merge; pending rows (statistic_id = 0) have no
+		// reliable identity to merge against.
+		$can_merge     = $merge_window > 0 && $statistic_id > 0;
+		$recent_search = $can_merge ? $this->get_recent_search( $statistic_id, $now - $merge_window ) : null;
+		if ( $recent_search !== null && $recent_search['search'] !== '' && str_starts_with( $search_term, $recent_search['search'] ) ) {
+			$merged_id = $this->merge_search(
+				$statistic_id,
+				$recent_search['link_id'],
+				$recent_search['search_id'],
+				$search_term,
+				$result_count,
+				$now
 			);
-			// phpcs:enable
-
-			if ( $candidate ) {
-				$old_search = (string) $candidate->old_search;
-				if ( $old_search !== '' && str_starts_with( $search_term, $old_search ) ) {
-					$merged_id = $this->merge_search(
-						$statistic_id,
-						(int) $candidate->link_id,
-						(int) $candidate->old_search_id,
-						$search_term,
-						$result_count,
-						$now
-					);
-				}
-			}
 		}
 
 		if ( $merged_id > 0 ) {
@@ -429,6 +522,27 @@ class Search {
 	}
 
 	/**
+	 * Find the id of a stored search term, matched the way the database compares terms.
+	 *
+	 * @param string $search_term The sanitized search term.
+	 * @return int The search id, or 0 when the term is unknown.
+	 */
+	private function find_search_id( string $search_term ): int {
+		global $wpdb;
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$search_id = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT ID FROM {$wpdb->prefix}burst_searches WHERE search = %s LIMIT 1",
+				$search_term
+			)
+		);
+		// phpcs:enable
+
+		return (int) $search_id;
+	}
+
+	/**
 	 * Find an existing search id for the given term, or insert a new one.
 	 *
 	 * @param string $search_term The sanitized search term.
@@ -437,17 +551,9 @@ class Search {
 	private function get_or_insert_search_id( string $search_term ): int {
 		global $wpdb;
 
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$existing = $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT ID FROM {$wpdb->prefix}burst_searches WHERE search = %s LIMIT 1",
-				$search_term
-			)
-		);
-		// phpcs:enable
-
-		if ( $existing ) {
-			return (int) $existing;
+		$existing = $this->find_search_id( $search_term );
+		if ( $existing > 0 ) {
+			return $existing;
 		}
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -463,16 +569,7 @@ class Search {
 		}
 
 		// Race condition: another request inserted concurrently.
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$existing = $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT ID FROM {$wpdb->prefix}burst_searches WHERE search = %s LIMIT 1",
-				$search_term
-			)
-		);
-		// phpcs:enable
-
-		return $existing ? (int) $existing : 0;
+		return $this->find_search_id( $search_term );
 	}
 
 	/**

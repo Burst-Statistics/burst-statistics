@@ -725,7 +725,7 @@ class Debug {
 	private function redacted_option_keys(): array {
 		return [
 			Admin_Options::option_name( Admin_Option_Category::NOTIFICATIONS ) => [ 'slack_webhook_url', 'uptime_status' ],
-			Admin_Options::option_name( Admin_Option_Category::CORE ) => [ 'viewport_offset' ],
+			Admin_Options::option_name( Admin_Option_Category::CORE ) => [ 'viewport_offset', 'network_license' ],
 		];
 	}
 
@@ -765,6 +765,8 @@ class Debug {
 		foreach ( self::REDACTED_OPTIONS as $option_name ) {
 			unset( $wp_options[ $option_name ] );
 		}
+		// Orders waiting for the high-traffic buffer: visitor uids and order amounts.
+		unset( $wp_options[ Admin_Options::option_name( Admin_Option_Category::PENDING_ORDERS ) ] );
 
 		foreach ( $this->redacted_option_keys() as $option_name => $secret_keys ) {
 			if ( ! isset( $wp_options[ $option_name ] ) ) {

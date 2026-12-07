@@ -131,7 +131,12 @@ import {
 	Plug,
 	Sparkles,
 	Code,
-	Info
+	Info,
+	ArrowUp,
+	ArrowDown,
+	CloudOff,
+	CircleDashed,
+	Database
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { ICON_COLORS, resolveFillColor, resolveIconColor } from './iconColor';
@@ -145,6 +150,11 @@ const iconComponents = {
 	circle: CircleOff,
 	period: CircleDot,
 	check: Check,
+	'arrow-up': ArrowUp,
+	'arrow-down': ArrowDown,
+	'cloud-off': CloudOff,
+	'circle-dashed': CircleDashed,
+	database: Database,
 	warning: AlertTriangle,
 	error: AlertCircle,
 	times: X,

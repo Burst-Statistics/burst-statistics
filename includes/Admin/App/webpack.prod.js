@@ -30,7 +30,11 @@ module.exports = {
   target: 'web',
   entry: {
     index: path.resolve( __dirname, 'src/index.tsx' ),
-    editor: path.resolve( __dirname, 'src/editor.tsx' )
+    editor: path.resolve( __dirname, 'src/editor.tsx' ),
+    'campaign-posts': path.resolve( __dirname, 'src/campaign-posts.tsx' ),
+    // Network Admin only. Its own entry because the dashboard bundle carries
+    // every per-site route, none of which can run in network admin.
+    network: path.resolve( __dirname, 'src/network/index.tsx' )
   },
   externals: {
     ...( defaultConfig.externals || {}),
@@ -89,7 +93,7 @@ module.exports = {
         shared: {
           chunks: 'async',
           minChunks: 2,
-          minSize: 30000,
+          minSize: 8000,
           priority: -20,
           reuseExistingChunk: true
         }
