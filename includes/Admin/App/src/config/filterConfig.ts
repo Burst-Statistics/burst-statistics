@@ -344,6 +344,7 @@ export type FilterSearchParams = {
 	[K in FilterKey]?: string;
 } & {
 	[TRAILING_PARAM_KEY]?: string;
+	focus?: string;
 };
 
 /**
@@ -368,6 +369,11 @@ export const validateFilterSearch = (
 	// Preserve trailing param for URL parsing safety.
 	if ( TRAILING_PARAM_KEY in search ) {
 		filters[TRAILING_PARAM_KEY] = '';
+	}
+
+	// Preserve focus target when arriving from deep links (e.g. Campaign URL Builder).
+	if ( 'campaigns' === search.focus ) {
+		filters.focus = 'campaigns';
 	}
 
 	// Preserve the share token across client-side navigations so the backend

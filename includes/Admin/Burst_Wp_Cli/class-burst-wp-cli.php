@@ -2,6 +2,7 @@
 namespace Burst\Admin\Burst_Wp_Cli;
 
 use Burst\Admin\Admin;
+use Burst\Admin\Cron\Job_Runner;
 use Burst\Frontend\Goals\Goal;
 use Burst\Frontend\Tracking\High_Traffic_Buffer;
 use Burst\Pro\Admin\Licensing\Licensing;
@@ -234,8 +235,16 @@ class Burst_Wp_Cli {
 			} elseif ( 'false' === $value ) {
 				$value = false;
 			}
-			$this->update_option( $name, $value );
+			if ( ! $this->update_option( $name, $value ) ) {
+				// An unknown option, or a value of the wrong type or outside the field's options.
+				\WP_CLI::warning( "Option $name not saved: unknown option or value not allowed" );
+				continue;
+			}
 			$last_updated_name = $name;
+		}
+
+		if ( 'none' === $last_updated_name ) {
+			\WP_CLI::error( 'No options were saved' );
 		}
 
 		$admin = new Admin();
@@ -343,5 +352,119 @@ class Burst_Wp_Cli {
 
 		$count = High_Traffic_Buffer::process_buffer();
 		\WP_CLI::success( sprintf( 'Processed %d buffered hit(s).', $count ) );
+	}
+
+	/**
+	 * Run daily cron jobs.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--job=<job_id>]
+	 * : Run a specific registered daily job by ID.
+	 *
+	 * [--queue]
+	 * : Enqueue jobs and trigger the runner queue instead of executing synchronously.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp burst run_daily
+	 *     wp burst run_daily --job=create_js_file
+	 *     wp burst run_daily --queue
+	 *
+	 * @when after_wp_load
+	 */
+	public function run_daily( array $args = [], array $assoc_args = [] ): void {
+		if ( ! $this->wp_cli_active() ) {
+			return;
+		}
+
+		if ( isset( $assoc_args['queue'] ) ) {
+			Job_Runner::enqueue_daily_jobs();
+			\WP_CLI::success( 'Enqueued daily jobs and scheduled the runner.' );
+			return;
+		}
+
+		$registered = Job_Runner::get_registered_jobs();
+		$job_ids    = [];
+
+		if ( isset( $assoc_args['job'] ) ) {
+			$job_id = sanitize_key( (string) $assoc_args['job'] );
+			if ( ! isset( $registered[ $job_id ] ) ) {
+				\WP_CLI::error( sprintf( 'Job "%s" is not registered in burst_daily_jobs.', $job_id ) );
+				return;
+			}
+			$job_ids = [ $job_id ];
+		}
+
+		\WP_CLI::log( 'Executing daily jobs synchronously...' );
+		$results = Job_Runner::run_all_synchronously( $job_ids );
+
+		$table_rows = [];
+		$has_errors = false;
+		foreach ( $results as $id => $result ) {
+			if ( 'failed' === $result['status'] ) {
+				$has_errors = true;
+			}
+			$table_rows[] = [
+				'job'      => $id,
+				'status'   => $result['status'],
+				'duration' => sprintf( '%.4fs', $result['duration'] ),
+				'error'    => $result['error'] ?? '-',
+			];
+		}
+
+		if ( function_exists( '\WP_CLI\Utils\format_items' ) ) {
+			\WP_CLI\Utils\format_items( 'table', $table_rows, [ 'job', 'status', 'duration', 'error' ] );
+		}
+
+		if ( $has_errors ) {
+			\WP_CLI::error( 'One or more daily jobs encountered errors.' );
+		} else {
+			\WP_CLI::success( sprintf( 'Executed %d daily job(s) successfully.', count( $results ) ) );
+		}
+	}
+
+	/**
+	 * List all registered daily cron jobs and their scheduling/telemetry details.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp burst list_daily_jobs
+	 *
+	 * @when after_wp_load
+	 */
+	public function list_daily_jobs(): void {
+		if ( ! $this->wp_cli_active() ) {
+			return;
+		}
+
+		$jobs      = Job_Runner::get_registered_jobs();
+		$telemetry = Job_Runner::get_telemetry();
+		$queue     = Job_Runner::get_queue();
+
+		$table_rows = [];
+		foreach ( $jobs as $id => $job ) {
+			$job_telemetry = $telemetry[ $id ] ?? [];
+			$last_run      = ! empty( $job_telemetry['last_run'] )
+				? gmdate( 'Y-m-d H:i:s', (int) $job_telemetry['last_run'] ) . ' UTC'
+				: 'Never';
+
+			$status = in_array( $id, $queue, true ) ? 'queued' : ( $job_telemetry['status'] ?? 'idle' );
+
+			$table_rows[] = [
+				'job'      => $id,
+				'weight'   => $job['weight'],
+				'order'    => $job['order'],
+				'status'   => $status,
+				'last_run' => $last_run,
+				'duration' => isset( $job_telemetry['duration'] ) ? sprintf( '%.4fs', $job_telemetry['duration'] ) : '-',
+				'error'    => $job_telemetry['error'] ?? '-',
+			];
+		}
+
+		if ( function_exists( '\WP_CLI\Utils\format_items' ) ) {
+			\WP_CLI\Utils\format_items( 'table', $table_rows, [ 'job', 'weight', 'order', 'status', 'last_run', 'duration', 'error' ] );
+		}
+		\WP_CLI::success( sprintf( 'Total registered daily jobs: %d (in queue: %d)', count( $jobs ), count( $queue ) ) );
 	}
 }

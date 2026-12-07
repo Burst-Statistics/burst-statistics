@@ -33,7 +33,7 @@ class Import_Manager {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	/**
 	 * Maximum number of terminal import records to retain in history.
@@ -98,8 +98,27 @@ class Import_Manager {
 
 		// Cron loops.
 		add_action( 'burst_import_iteration', [ $this->runner, 'run_iteration' ], 10, 0 );
-		add_action( 'burst_daily', [ $this->runner, 'run_iteration' ], 10, 0 );
-		add_action( 'burst_daily', [ $this, 'prune_import_history' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
+	}
+
+	/**
+	 * Register Import daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['import_iteration']     = [
+			'callback' => [ $this->runner, 'run_iteration' ],
+			'weight'   => 'heavy',
+			'order'    => 260,
+		];
+		$jobs['prune_import_history'] = [
+			'callback' => [ $this, 'prune_import_history' ],
+			'weight'   => 'light',
+			'order'    => 340,
+		];
+		return $jobs;
 	}
 
 	/**

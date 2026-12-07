@@ -17,6 +17,7 @@ use Burst\Admin\Import\Import_Manager;
 use Burst\Admin\Import\Interfaces\Import_Adapter;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Database_Helper;
+use Burst\Admin\Import\Helpers\Gzip_Unpacker;
 use Burst\Admin\Import\Helpers\Zip_Member_Extractor;
 
 defined( 'ABSPATH' ) || die();
@@ -2157,12 +2158,7 @@ class Burst_Adapter implements Import_Adapter {
 	 * Decompress a .gz source into $dest for up to $budget seconds, resuming from
 	 * the uncompressed offset persisted in $state['prep_written'].
 	 *
-	 * Runs across multiple import iterations so a large backup never blocks a
-	 * single request long enough to hit a PHP/FPM/proxy timeout, regardless of
-	 * size. (Resuming re-inflates from the start of the stream each iteration, so
-	 * total decompression cost grows with the number of iterations; with the
-	 * default multi-hundred-MB-per-step budget that stays negligible for typical
-	 * backups and acceptable well into multi-GB territory.)
+	 * Runs across multiple import iterations, see Gzip_Unpacker::step().
 	 *
 	 * @param string               $src    Source .gz path.
 	 * @param string               $dest   Destination uncompressed path.
@@ -2171,49 +2167,13 @@ class Burst_Adapter implements Import_Adapter {
 	 * @return bool|null True when EOF reached, false if more work remains, null on error.
 	 */
 	private function gunzip_step( string $src, string $dest, array &$state, float $budget ): ?bool {
-		$written = (int) ( $state['prep_written'] ?? 0 );
-
-		$gz = gzopen( $src, 'rb' );
-		if ( false === $gz ) {
-			return null;
-		}
-		if ( $written > 0 ) {
-			gzseek( $gz, $written );
-		}
-
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		$out = fopen( $dest, $written > 0 ? 'ab' : 'wb' );
-		if ( false === $out ) {
-			gzclose( $gz );
+		$result = Gzip_Unpacker::step( $src, $dest, (int) ( $state['prep_written'] ?? 0 ), $budget );
+		if ( null === $result ) {
 			return null;
 		}
 
-		$start = microtime( true );
-		$eof   = false;
-		while ( true ) {
-			if ( gzeof( $gz ) ) {
-				$eof = true;
-				break;
-			}
-			$chunk = gzread( $gz, 524288 );
-			if ( false === $chunk || '' === $chunk ) {
-				$eof = gzeof( $gz );
-				break;
-			}
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-			fwrite( $out, $chunk );
-			$written += strlen( $chunk );
-			if ( ( microtime( true ) - $start ) >= $budget ) {
-				break;
-			}
-		}
-
-		gzclose( $gz );
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		fclose( $out );
-
-		$state['prep_written'] = $written;
-		return $eof;
+		$state['prep_written'] = $result['written'];
+		return $result['done'];
 	}
 
 	/**

@@ -28,7 +28,7 @@ return [
 	[
 		'id'             => 'sources',
 		'title'          => __( 'Sources', 'burst-statistics' ),
-		'description'    => __( 'Analyze where your traffic comes from, including search engines, social media, referrers, UTM campaigns, and AI crawlers.', 'burst-statistics' ),
+		'description'    => __( 'Analyze where your traffic comes from, including search engines, social media, referrers, UTM campaigns, and AI crawlers, and build tagged campaign URLs (Pro).', 'burst-statistics' ),
 		'default_hidden' => false,
 		'menu_items'     => [],
 		'capabilities'   => 'view_burst_statistics',
@@ -246,7 +246,7 @@ return [
 				'group_id'    => 'tracking',
 				'icon'        => 'sliders-vertical',
 				'title'       => __( 'Advanced', 'burst-statistics' ),
-				'description' => __( 'Configure user role and IP exclusions, data collection cookies, script loading methods, and beta features.', 'burst-statistics' ),
+				'description' => __( 'Configure user role and IP exclusions, data collection cookies, the block editor goal panel, script loading methods, and beta features.', 'burst-statistics' ),
 				'groups'      => [
 					[
 						'id'    => 'tracking',

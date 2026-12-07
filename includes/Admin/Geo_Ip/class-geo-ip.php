@@ -35,9 +35,24 @@ class Geo_Ip {
 	public function init(): void {
 		$this->db_url = $this->download_url . $this->db_name;
 		add_action( 'admin_init', [ $this, 'initialize' ] );
-		add_action( 'burst_daily', [ $this, 'cron_check_geo_ip_db' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_filter( 'burst_tasks', [ $this, 'add_burst_geo_ip_import_error' ], 10, 1 );
 		add_action( 'burst_retry_task', [ $this, 'retry_download' ], 10, 1 );
+	}
+
+	/**
+	 * Register Geo IP daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['geo_ip_check'] = [
+			'callback' => [ $this, 'cron_check_geo_ip_db' ],
+			'weight'   => 'light',
+			'order'    => 110,
+		];
+		return $jobs;
 	}
 
 	/**

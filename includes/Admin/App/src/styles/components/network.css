@@ -1,0 +1,211 @@
+/* Match WordPress's content inset so the network header meets the admin menu. */
+#wpcontent #burst-network {
+	margin-inline-start: -20px;
+}
+
+@media screen and (max-width: 782px) {
+	#wpcontent #burst-network {
+		margin-inline-start: -10px;
+	}
+}
+
+/* Network-only state modifiers and SVG rules share the dashboard's theme tokens. */
+#burst-network {
+	/* Previews outside WordPress do not have the content inset. */
+	margin-left: 0;
+
+	:focus-visible {
+		@apply rounded outline-2 outline-offset-2 outline-blue;
+	}
+
+	.burst-network-sortbtn .burst-network-icon {
+		@apply opacity-0 transition-transform;
+	}
+	.burst-network-sortbtn:hover .burst-network-icon {
+		@apply opacity-50;
+	}
+	.burst-network-sortbtn.is-active {
+		@apply text-text-black;
+	}
+	.burst-network-sortbtn.is-active .burst-network-icon {
+		@apply opacity-100;
+	}
+	.burst-network-sortbtn.is-asc .burst-network-icon {
+		@apply rotate-180;
+	}
+	.burst-network-row.is-open,
+	.burst-network-gcard.is-open {
+		@apply bg-blue-50;
+	}
+
+	.burst-network-pin {
+		@apply opacity-0;
+	}
+	.burst-network-row:hover .burst-network-pin,
+	.burst-network-gcard:hover .burst-network-pin,
+	.burst-network-prow .burst-network-pin,
+	.burst-network-pin:focus-visible,
+	.burst-network-pin.is-pinned {
+		@apply opacity-100;
+	}
+	.burst-network-pin.is-pinned {
+		@apply text-text-black;
+	}
+	.burst-network-pin.is-pinned .burst-network-icon {
+		@apply fill-current;
+	}
+
+	.burst-network-chg.up,
+	.burst-network-ins-ic.up,
+	.burst-network-check-ic.ok,
+	.burst-network-pill.ok {
+		@apply text-primary;
+	}
+	.burst-network-sicon.healthy {
+		@apply text-primary;
+	}
+	.burst-network-stl.healthy {
+		@apply text-text-black;
+	}
+	.burst-network-chg.down,
+	.burst-network-stl.broken,
+	.burst-network-ins-ic.down,
+	.burst-network-ins-ic.bad,
+	.burst-network-hi.bad,
+	.burst-network-check-ic.bad,
+	.burst-network-pill.bad {
+		@apply text-red-700;
+	}
+	.burst-network-sicon.broken {
+		@apply text-red;
+	}
+	.burst-network-stl.warning,
+	.burst-network-ins-ic.warn,
+	.burst-network-hi.warn,
+	.burst-network-check-ic.warn,
+	.burst-network-pill.warn {
+		@apply text-orange-700;
+	}
+	.burst-network-sicon.warning {
+		@apply text-orange;
+	}
+	.burst-network-chg.flat,
+	.burst-network-sicon.gray,
+	.burst-network-hi.wait {
+		@apply text-text-gray-light;
+	}
+	.burst-network-sicon.failed,
+	.burst-network-stl.gray,
+	.burst-network-stl.failed,
+	.burst-network-pill.neutral {
+		@apply text-text-gray;
+	}
+	.burst-network-check-ic.info,
+	.burst-network-pill.info {
+		@apply text-blue;
+	}
+	.burst-network-ins-ic.up,
+	.burst-network-check-ic.ok,
+	.burst-network-pill.ok {
+		@apply bg-green-50;
+	}
+	.burst-network-ins-ic.down,
+	.burst-network-ins-ic.bad,
+	.burst-network-hi.bad,
+	.burst-network-check-ic.bad,
+	.burst-network-pill.bad {
+		@apply bg-red-50;
+	}
+	.burst-network-ins-ic.warn,
+	.burst-network-hi.warn,
+	.burst-network-check-ic.warn,
+	.burst-network-pill.warn {
+		@apply bg-orange-50;
+	}
+	.burst-network-pill.neutral {
+		@apply bg-gray-100;
+	}
+	.burst-network-check-ic.info,
+	.burst-network-pill.info {
+		@apply bg-blue-50;
+	}
+	.burst-network-hi.bad::after,
+	.burst-network-hi.warn::after {
+		@apply absolute top-1 right-1 size-1.5 rounded-full bg-current ring-2 ring-white;
+		content: '';
+	}
+	.burst-network-hi.wait::after {
+		@apply absolute top-1 right-1 size-1.5 rounded-full border border-dashed border-current;
+		content: '';
+	}
+
+	.burst-network-key i {
+		@apply inline-block w-3.5 border-t-2 border-primary;
+	}
+	.burst-network-key i.prev {
+		@apply border-dashed border-gray-400;
+	}
+	.burst-network-spark .ln {
+		@apply fill-none stroke-text-gray;
+		stroke-width: 1.5;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.burst-network-spark .base {
+		@apply stroke-gray-200;
+		stroke-dasharray: 2 3;
+	}
+	.burst-network-spark .dot {
+		@apply stroke-white;
+		stroke-width: 1.5;
+	}
+	.burst-network-spark .dot.up {
+		@apply fill-primary;
+	}
+	.burst-network-spark .dot.down,
+	.burst-network-spark .dot.bad {
+		@apply fill-red;
+	}
+	.burst-network-spark .dot.flat {
+		@apply fill-text-gray;
+	}
+	.burst-network-dchart .chart-grid {
+		@apply stroke-gray-100;
+	}
+	.burst-network-dchart .axis {
+		@apply fill-text-gray-light text-xs tabular-nums;
+	}
+	.burst-network-dchart .cur {
+		@apply fill-none stroke-primary;
+		stroke-width: 2;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.burst-network-dchart .prev {
+		@apply fill-none stroke-gray-400;
+		stroke-width: 1.5;
+		stroke-dasharray: 4 4;
+	}
+	.burst-network-dchart .hit {
+		@apply fill-transparent hover:fill-green-50;
+	}
+
+	.burst-network-pager button {
+		@apply inline-grid h-7.5 min-w-7.5 place-items-center rounded-lg px-2 text-sm text-text-gray tabular-nums hover:bg-gray-100 hover:text-text-black disabled:cursor-default disabled:bg-transparent disabled:opacity-35;
+	}
+	.burst-network-pager button.is-active {
+		@apply bg-gray-800 text-white;
+	}
+	.burst-network-pager .gap {
+		@apply px-1 text-text-gray-light;
+	}
+	.burst-network-scrim.is-open {
+		@apply pointer-events-auto opacity-100;
+	}
+	.burst-network-drawer.is-open {
+		@apply translate-x-0;
+	}
+	.burst-network-check.is-focus {
+		@apply bg-blue-50 ring-2 ring-blue-200 ring-inset;
+	}
+}

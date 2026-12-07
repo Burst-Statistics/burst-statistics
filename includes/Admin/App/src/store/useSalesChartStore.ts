@@ -1,22 +1,15 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-
-type SalesChartMode = 'revenue' | 'sales';
+import { type ChartMode, DEFAULT_CHART_MODE, normalizeChartMode } from '@/utils/chartMode';
 
 interface SalesChartState {
-	chartMode: SalesChartMode;
+	chartMode: ChartMode;
 	showComparison: boolean;
 	showForecast: boolean;
 	setChartMode: ( chartMode: string ) => void;
 	toggleComparison: () => void;
 	toggleForecast: () => void;
 }
-
-const DEFAULT_CHART_MODE: SalesChartMode = 'revenue';
-
-const normalizeChartMode = ( chartMode: string ): SalesChartMode => {
-	return 'sales' === chartMode ? 'sales' : DEFAULT_CHART_MODE;
-};
 
 /**
  * Zustand store for the Sales tab sales-over-time chart.

@@ -75,3 +75,16 @@ export function getSearchConsolePropertyMessage(
 	const build = propertyMessageBuilders[ propertyStatus ?? '' ];
 	return build ? build( property, siteUrl, retryAt ) : null;
 }
+
+/**
+ * Explain why a Search Console connection entered the needs-reconnect state.
+ *
+ * @param reconnectReason Stored error reason from the status payload, for example invalid_grant.
+ * @return The translated explanation, or null when no specific reason is recorded.
+ */
+export function getSearchConsoleReconnectMessage( reconnectReason: string ): string | null {
+	if ( 'invalid_grant' !== reconnectReason ) {
+		return null;
+	}
+	return __( 'Google no longer accepts this connection. Reconnect to resume syncing.', 'burst-statistics' );
+}

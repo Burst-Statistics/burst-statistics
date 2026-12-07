@@ -5,8 +5,11 @@ defined( 'ABSPATH' ) || die();
 
 use Burst\TeamUpdraft\Installer\Installer;
 use Burst\TeamUpdraft\RestResponse\RestResponse;
+use Burst\TeamUpdraft\RestResponse\Rest_Response_Builder;
 
 class Other_Plugins {
+	use Rest_Response_Builder;
+
 	private string $prefix;
 	private string $path;
 	private string $url;
@@ -154,26 +157,6 @@ class Other_Plugins {
 		}
 
 		return $this->response( false, [], __( 'Action could not be completed', 'burst-statistics' ), 500 );
-	}
-
-	/**
-	 * Standardized response format
-	 */
-	protected function response( bool $success = false, array $data = [], string $message = '', int $code = 200 ): \WP_REST_Response {
-		if ( ob_get_length() ) {
-			ob_clean();
-		}
-
-		return new \WP_REST_Response(
-			[
-				'success'         => $success,
-				'message'         => $message,
-				'data'            => $data,
-				// can be used to check if the response in react actually contains this array.
-				'request_success' => true,
-			],
-			$code
-		);
 	}
 
 	/**

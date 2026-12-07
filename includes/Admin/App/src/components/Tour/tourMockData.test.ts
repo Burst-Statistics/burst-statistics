@@ -313,3 +313,12 @@ test( 'the same request gives the same response', () => {
 	const path = withFilters( datatable( 'statistics_referrers', [ 'source', 'visitors' ], '&group_by[]=source' ), { device_id: 'mobile' });
 	assert.deepStrictEqual( mock( path ), mock( path ) );
 });
+
+test( 'goal hook suggestions are mocked during tour mode', () => {
+	const hooks = mock( 'burst/v1/goals/hooks?nonce=a&search=woo' ) as unknown as {
+		request_success: boolean;
+		hooks: string[];
+	};
+	assert.strictEqual( hooks.request_success, true );
+	assert.ok( hooks.hooks.every( ( h ) => h.includes( 'woo' ) ) );
+});

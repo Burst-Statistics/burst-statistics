@@ -50,14 +50,15 @@ const useGoalWizardSave = ( goal: Goal | null ): GoalWizardSave => {
 	 * Save the goal from the cache. Hook and event goals count on every page: the wizard no
 	 * longer offers a page for them, so an older page scope is reset here.
 	 *
-	 * @param {Goal} current The goal to save.
+	 * @param {Goal}          current The goal to save.
+	 * @param {Partial<Goal>} values  Values that only apply once the save succeeds.
 	 * @return {Promise<unknown>} The save request.
 	 */
-	const saveFromCache = ( current: Goal ) => {
+	const saveFromCache = ( current: Goal, values?: Partial<Goal> ) => {
 		if ( ( 'hook' === current.type || 'event' === current.type ) && 'website' !== current.page_or_website ) {
 			setGoalValue( current.id, 'page_or_website', 'website' );
 		}
-		return saveGoalById( current.id );
+		return saveGoalById( current.id, values );
 	};
 
 	const createGoal = () => runSaving( async() => {
@@ -98,8 +99,7 @@ const useGoalWizardSave = ( goal: Goal | null ): GoalWizardSave => {
 		if ( ! goal ) {
 			return;
 		}
-		setGoalValue( goal.id, 'status', activate ? 'active' : 'inactive' );
-		await saveFromCache( goal );
+		await saveFromCache( goal, { status: activate ? 'active' : 'inactive' });
 		toast.success( activate ?
 			__( 'Goal is active and counting conversions', 'burst-statistics' ) :
 			__( 'Goal saved as a draft', 'burst-statistics' )

@@ -846,9 +846,10 @@ export const ShareButton = () => {
 				initial_state: initialState
 			});
 
+			// The server explains why it refused, e.g. a foreign viewer account.
 			if ( ! response.share_token || ! response.share_url ) {
 				toast.error(
-					__( 'Failed to generate share link', 'burst-statistics' )
+					response.message || __( 'Failed to generate share link', 'burst-statistics' )
 				);
 				return;
 			}

@@ -327,8 +327,8 @@ class Statistics_Allowlist {
 	 *
 	 * A share link viewer may: a shared tab shows its sales columns by design,
 	 * and the share link's own scope is enforced per tab. Everyone else needs
-	 * the sales capability; user_can_view_sales() also passes cron, WP-CLI and
-	 * MainWP requests, which build reports for users who may view sales.
+	 * the sales capability, also in a MainWP request; user_can_view_sales() only
+	 * passes cron and WP-CLI, which build reports for users who may view sales.
 	 *
 	 * @return bool True when restricted metrics stay in the allow-list.
 	 */

@@ -2,6 +2,7 @@
 namespace Burst\Admin\Editor;
 
 use Burst\Traits\Admin_Helper;
+use Burst\Traits\Helper;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -12,6 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Editor {
 	use Admin_Helper;
+	use Helper;
 
 	/**
 	 * Register hooks.
@@ -60,7 +62,8 @@ class Editor {
 			true
 		);
 
-		wp_set_script_translations( $handle, 'burst-statistics' );
+		$translations_path = $this->is_pro() ? BURST_PATH . 'languages' : '';
+		wp_set_script_translations( $handle, 'burst-statistics', $translations_path );
 
 		wp_localize_script(
 			$handle,

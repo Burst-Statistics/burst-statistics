@@ -24,7 +24,7 @@ class Search_Terms_Store {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	/**
 	 * Table name without the WordPress prefix.
@@ -163,7 +163,7 @@ class Search_Terms_Store {
 		}
 
 		global $wpdb;
-		$property = $this->trim_191( $property );
+		$property = self::trim_191( $property );
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is internal and values are prepared.
 		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM `{$wpdb->prefix}burst_search_terms` WHERE `date` = %s AND `property` = %s AND `page` = ''", $date, $property ) );
@@ -177,7 +177,7 @@ class Search_Terms_Store {
 			$values       = [];
 			$row_batch    = array_slice( $rows, $offset, self::INSERT_BATCH_SIZE );
 			foreach ( $row_batch as $row ) {
-				$query = isset( $row['keys'][0] ) ? $this->trim_191( (string) $row['keys'][0] ) : '';
+				$query = isset( $row['keys'][0] ) ? self::trim_191( (string) $row['keys'][0] ) : '';
 				if ( '' === $query ) {
 					continue;
 				}
@@ -232,7 +232,7 @@ class Search_Terms_Store {
 		if ( ! $this->table_exists( self::TABLE ) || ! $this->column_exists( self::TABLE, 'page' ) ) {
 			return [];
 		}
-		$property = $this->trim_191( $property );
+		$property = self::trim_191( $property );
 
 		$query = Query::create()
 			->select(
@@ -252,6 +252,9 @@ class Search_Terms_Store {
 			->order_by_raw( 'SUM(clicks) DESC' )
 			->limit( $limit );
 
+		// Cap the runtime: prepare_sql() adds no execution-time limit of its own.
+		$sql = $this->add_query_timeout_hint( $query->prepare_sql(), $this->resolve_query_timeout_ms( 'burst_query_timeout_ms', 'burst_query_timeout_ms_background' ) );
+
 		$rows = Query_Executor::create()
 			->fingerprint( 'gsc_site_queries' )
 			// Search Console data lags ~2 days and only changes when the sync
@@ -262,7 +265,7 @@ class Search_Terms_Store {
 			->cache_ttl( HOUR_IN_SECONDS )
 			->cache_empty_results( true )
 			->cache_salt( (string) Admin_Options::get( Admin_Option_Category::CORE, 'search_terms_version', '' ) )
-			->run( $query->prepare_sql(), 'get', ARRAY_A );
+			->run( $sql, 'get', ARRAY_A );
 
 		if ( ! is_array( $rows ) ) {
 			return [];
@@ -287,7 +290,7 @@ class Search_Terms_Store {
 	 *
 	 * @param string $value Value to truncate.
 	 */
-	private function trim_191( string $value ): string {
+	public static function trim_191( string $value ): string {
 		return function_exists( 'mb_substr' ) ? mb_substr( $value, 0, 191 ) : substr( $value, 0, 191 );
 	}
 }

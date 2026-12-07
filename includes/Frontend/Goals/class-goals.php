@@ -207,6 +207,10 @@ class Goals {
 	 * Update goal URLs in the database when a published post is saved and its slug/URL changes,
 	 * and retire block goals that are no longer in the post content.
 	 *
+	 * Runs on every save of every post type, WooCommerce orders included, so it reads the goals
+	 * of the post first and stops when there are none. burst_after_updated_goals, which clears
+	 * the goals cache and in wp-admin rebuilds the tracker script, only fires when a goal changed.
+	 *
 	 * @param int           $post_id The ID of the post.
 	 * @param \WP_Post|null $post    The post object. Core passes get_post()'s result, which can be
 	 *                               null, for example when another plugin updates a WooCommerce order.
@@ -227,51 +231,104 @@ class Goals {
 			return;
 		}
 
+		$goals = $this->get_goals_of_page( $post_id );
+		if ( empty( $goals ) ) {
+			return;
+		}
+
+		$has_url_changed  = $this->update_goal_urls_of_post( $post, $goals );
+		$has_retired_goal = $this->retire_removed_block_goals_of_post( $post, $goals );
+
+		if ( $has_url_changed || $has_retired_goal ) {
+			do_action( 'burst_after_updated_goals' );
+		}
+	}
+
+	/**
+	 * Read the goals bound to a page. Empty when the goals table does not exist yet.
+	 *
+	 * @param int $post_id The post ID.
+	 * @return array<int, array{ID: string, url: string, block_goal: string, selector: string}> The goal rows.
+	 */
+	private function get_goals_of_page( int $post_id ): array {
 		global $wpdb;
 		$table_name   = $wpdb->prefix . 'burst_goals';
 		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) ) === $table_name;
 		if ( ! $table_exists ) {
-			return;
+			return [];
 		}
 
-		// 1. Update the URL of any goals on this page.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$goals = $wpdb->get_results( $wpdb->prepare( "SELECT ID, url, block_goal, selector FROM {$table_name} WHERE page_id = %d", $post_id ), ARRAY_A );
+
+		return is_array( $goals ) ? $goals : [];
+	}
+
+	/**
+	 * Store the current path of a published post on its goals, when it differs from the stored url.
+	 *
+	 * @param \WP_Post                                                                         $post  The saved post.
+	 * @param array<int, array{ID: string, url: string, block_goal: string, selector: string}> $goals The goals of the post.
+	 * @return bool Whether a goal url changed.
+	 */
+	private function update_goal_urls_of_post( \WP_Post $post, array $goals ): bool {
 		$new_url = $this->get_published_post_path( $post );
-		if ( '' !== $new_url ) {
-			$wpdb->update(
-				$table_name,
-				[ 'url' => $new_url ],
-				[ 'page_id' => $post_id ],
-				[ '%s' ],
-				[ '%d' ]
-			);
+		if ( '' === $new_url ) {
+			return false;
 		}
 
-		// 2. Perform a post-save cleanup of block goals on this page (for Gutenberg posts).
-		$is_elementor = 'builder' === get_post_meta( $post_id, '_elementor_edit_mode', true );
-		if ( ! $is_elementor ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$block_goals = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table_name} WHERE block_goal = 1 AND page_id = %d", $post_id ), ARRAY_A );
-			if ( ! empty( $block_goals ) && is_array( $block_goals ) ) {
-				foreach ( $block_goals as $goal ) {
-					$goal_id = (int) $goal['ID'];
-					$uid     = '';
-					if ( preg_match( '/data-burst-goal="([^"]+)"/', $goal['selector'], $matches ) ) {
-						$uid = $matches[1];
-					}
-					if ( empty( $uid ) ) {
-						continue;
-					}
+		$has_stale_url = false;
+		foreach ( $goals as $goal ) {
+			if ( $goal['url'] !== $new_url ) {
+				$has_stale_url = true;
+				break;
+			}
+		}
+		if ( ! $has_stale_url ) {
+			return false;
+		}
 
-					// If the goal's unique ID is no longer present in the post content, clean it up.
-					if ( strpos( $post->post_content, $uid ) === false ) {
-						self::retire_goal_if_orphaned( $goal_id );
-					}
-				}
+		global $wpdb;
+		$wpdb->update(
+			$wpdb->prefix . 'burst_goals',
+			[ 'url' => $new_url ],
+			[ 'page_id' => $post->ID ],
+			[ '%s' ],
+			[ '%d' ]
+		);
+
+		return true;
+	}
+
+	/**
+	 * Retire the block goals whose block is no longer in the post content (Gutenberg posts only).
+	 *
+	 * @param \WP_Post                                                                         $post  The saved post.
+	 * @param array<int, array{ID: string, url: string, block_goal: string, selector: string}> $goals The goals of the post.
+	 * @return bool Whether a goal was deleted or deactivated.
+	 */
+	private function retire_removed_block_goals_of_post( \WP_Post $post, array $goals ): bool {
+		// Elementor goals are synced from Elementor's own save, see the Elementor integration.
+		if ( 'builder' === get_post_meta( $post->ID, '_elementor_edit_mode', true ) ) {
+			return false;
+		}
+
+		$has_retired_goal = false;
+		foreach ( $goals as $goal ) {
+			if ( 1 !== (int) $goal['block_goal'] ) {
+				continue;
+			}
+			if ( ! preg_match( '/data-burst-goal="([^"]+)"/', $goal['selector'], $matches ) ) {
+				continue;
+			}
+
+			// If the goal's unique ID is no longer present in the post content, clean it up.
+			if ( strpos( $post->post_content, $matches[1] ) === false && self::retire_goal_if_orphaned( (int) $goal['ID'] ) ) {
+				$has_retired_goal = true;
 			}
 		}
 
-		// Ensure updates are synchronized.
-		do_action( 'burst_after_updated_goals' );
+		return $has_retired_goal;
 	}
 
 	/**

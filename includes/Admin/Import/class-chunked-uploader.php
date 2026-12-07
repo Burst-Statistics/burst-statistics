@@ -101,6 +101,13 @@ class Chunked_Uploader {
 	public const ALLOWED_EXTENSIONS = [ 'csv', 'sql', 'gz', 'sql.gz', 'zip', 'json', 'ndjson' ];
 
 	/**
+	 * Seconds without activity after which a new upload session of a scope other than 'import'
+	 * removes a sandbox. A sandbox in use gets a chunk, or a step that reads it, far more often,
+	 * so an upload that another tab or user started is not deleted while it is processed.
+	 */
+	private const IDLE_SECONDS = 10 * MINUTE_IN_SECONDS;
+
+	/**
 	 * The extension of a filename as the allowlist spells it, lower-case;
 	 * '.sql.gz' resolves to 'sql.gz'.
 	 */
@@ -203,8 +210,8 @@ class Chunked_Uploader {
 			return new WP_REST_Response( [ 'error' => $this->unsupported_file_message() ], 400 );
 		}
 
-		// Enforce single-file policy: remove all pre-existing upload sandboxes.
-		$this->purge_all_upload_sandboxes();
+		// Enforce single-file policy: remove pre-existing upload sandboxes that are not in use.
+		$this->purge_upload_sandboxes( 'import' === $this->scope ? 0 : self::IDLE_SECONDS );
 
 		$upload_id = $this->random_token();
 
@@ -360,25 +367,13 @@ class Chunked_Uploader {
 	 * @return string|\WP_Error Absolute path of the assembled file, or the error with an HTTP status in its data.
 	 */
 	public function assemble_upload( string $upload_id ): string|\WP_Error {
-		if ( ! self::is_valid_upload_id( $upload_id ) ) {
-			return new \WP_Error( 'burst_upload_invalid_id', __( 'Invalid upload ID.', 'burst-statistics' ), [ 'status' => 400 ] );
+		$session = $this->read_session( $upload_id );
+		if ( is_wp_error( $session ) ) {
+			return $session;
 		}
-
-		$sandbox_dir = $this->sandbox_path( $upload_id );
-		$meta_file   = $sandbox_dir . '/upload_meta.json';
-
-		if ( ! file_exists( $meta_file ) ) {
-			return new \WP_Error( 'burst_upload_expired', __( 'Upload session expired or invalid.', 'burst-statistics' ), [ 'status' => 400 ] );
-		}
-
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		$meta     = json_decode( (string) file_get_contents( $meta_file ), true ) ?: [];
-		$filename = sanitize_file_name( (string) ( $meta['filename'] ?? '' ) );
-		if ( ! $this->accepts_file( $filename ) ) {
-			$this->cleanup_upload( $upload_id );
-			return new \WP_Error( 'burst_upload_file_type', $this->unsupported_file_message(), [ 'status' => 400 ] );
-		}
-		$target_file = $sandbox_dir . '/' . $filename;
+		$sandbox_dir = $session['dir'];
+		$meta        = $session['meta'];
+		$target_file = $session['file'];
 
 		// Assemble chunks into final file.
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
@@ -420,6 +415,102 @@ class Chunked_Uploader {
 	}
 
 	/**
+	 * The assembled file of a finalized upload session, for a step that reads it after finalize.
+	 *
+	 * Runs the same checks as assemble_upload() on the id and the session's file name.
+	 *
+	 * Side effect: marks the session as active, so a purge of idle sandboxes keeps it while
+	 * its steps run.
+	 *
+	 * @param string $upload_id Upload id from the request, not yet validated.
+	 * @return string|\WP_Error Absolute path of the assembled file, or the error with an HTTP status in its data.
+	 */
+	public function assembled_file( string $upload_id ): string|\WP_Error {
+		$session = $this->read_session( $upload_id );
+		if ( is_wp_error( $session ) ) {
+			return $session;
+		}
+		if ( ! is_file( $session['file'] ) ) {
+			return new \WP_Error( 'burst_upload_expired', __( 'Upload session expired or invalid.', 'burst-statistics' ), [ 'status' => 400 ] );
+		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_touch
+		@touch( $session['dir'] . '/upload_meta.json' );
+		return $session['file'];
+	}
+
+	/**
+	 * Delete the files of a finished upload, but keep its session with the result.
+	 *
+	 * A client whose last response was lost asks again; finished_result() then answers with
+	 * the result instead of an expired session. The purge of idle sandboxes removes the rest.
+	 *
+	 * Side effect: replaces the sandbox with one that only holds the session metadata.
+	 *
+	 * @param string               $upload_id Upload id, already accepted by assembled_file().
+	 * @param array<string, mixed> $result    Result to answer with. Mixed: the caller's response fields.
+	 */
+	public function finish_upload( string $upload_id, array $result ): void {
+		$session = $this->read_session( $upload_id );
+		if ( is_wp_error( $session ) ) {
+			return;
+		}
+		$this->delete_sandbox( $session['dir'] );
+		$meta           = $session['meta'];
+		$meta['result'] = $result;
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		file_put_contents( $this->get_upload_dir( $upload_id ) . '/upload_meta.json', (string) wp_json_encode( $meta ) );
+	}
+
+	/**
+	 * The result finish_upload() stored for a session.
+	 *
+	 * @param string $upload_id Upload id from the request, not yet validated.
+	 * @return array<string, mixed>|null The result, or null when the session is not finished or does not exist. Mixed: the caller's response fields.
+	 */
+	public function finished_result( string $upload_id ): ?array {
+		$session = $this->read_session( $upload_id );
+		if ( is_wp_error( $session ) || ! is_array( $session['meta']['result'] ?? null ) ) {
+			return null;
+		}
+		return $session['meta']['result'];
+	}
+
+	/**
+	 * Validate an upload id and read its session.
+	 *
+	 * A file name this instance does not accept removes the sandbox.
+	 *
+	 * @param string $upload_id Upload id from the request, not yet validated.
+	 * @return array{dir: string, meta: array<string, mixed>, file: string}|\WP_Error Sandbox, metadata and target file path, or the error with an HTTP status in its data. Mixed: decoded JSON metadata.
+	 */
+	private function read_session( string $upload_id ): array|\WP_Error {
+		if ( ! self::is_valid_upload_id( $upload_id ) ) {
+			return new \WP_Error( 'burst_upload_invalid_id', __( 'Invalid upload ID.', 'burst-statistics' ), [ 'status' => 400 ] );
+		}
+
+		$sandbox_dir = $this->sandbox_path( $upload_id );
+		$meta_file   = $sandbox_dir . '/upload_meta.json';
+
+		if ( ! file_exists( $meta_file ) ) {
+			return new \WP_Error( 'burst_upload_expired', __( 'Upload session expired or invalid.', 'burst-statistics' ), [ 'status' => 400 ] );
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$meta     = json_decode( (string) file_get_contents( $meta_file ), true ) ?: [];
+		$filename = sanitize_file_name( (string) ( $meta['filename'] ?? '' ) );
+		if ( ! $this->accepts_file( $filename ) ) {
+			$this->cleanup_upload( $upload_id );
+			return new \WP_Error( 'burst_upload_file_type', $this->unsupported_file_message(), [ 'status' => 400 ] );
+		}
+
+		return [
+			'dir'  => $sandbox_dir,
+			'meta' => $meta,
+			'file' => $sandbox_dir . '/' . $filename,
+		];
+	}
+
+	/**
 	 * Turn an upload error into the REST response the upload client reads.
 	 *
 	 * @param \WP_Error $error Error with an HTTP status in its data.
@@ -455,37 +546,26 @@ class Chunked_Uploader {
 	}
 
 	/**
-	 * Purge stale upload sandboxes under the base directory of this scope.
-	 *
-	 * Enforces the single-file-upload policy: when a new upload session is
-	 * initiated, leftover sandbox directories from previous (possibly
-	 * incomplete) uploads are deleted.
-	 */
-	private function purge_all_upload_sandboxes(): void {
-		$this->purge_upload_sandboxes( 0 );
-	}
-
-	/**
-	 * Purge sandboxes of uploads that started more than $max_age seconds ago.
+	 * Purge sandboxes of uploads without activity for $max_age seconds.
 	 *
 	 * For cron: an upload abandoned halfway is otherwise only removed when the
 	 * next upload starts, which may never happen.
 	 *
-	 * @param int $max_age Minimum age in seconds of a sandbox to delete.
+	 * @param int $max_age Minimum idle time in seconds of a sandbox to delete.
 	 */
 	public function purge_stale_upload_sandboxes( int $max_age ): void {
 		$this->purge_upload_sandboxes( max( 0, $max_age ) );
 	}
 
 	/**
-	 * Delete the upload sandboxes of this scope that are at least $max_age seconds old.
+	 * Delete the upload sandboxes of this scope that are idle for at least $max_age seconds.
 	 *
 	 * Only subdirectories whose names consist entirely of hex characters are
 	 * treated as sandboxes to avoid accidentally removing unrelated
 	 * directories, and a sandbox a running import still reads from is kept:
 	 * deleting it would fail that import mid-way.
 	 *
-	 * @param int $max_age Minimum age in seconds; 0 deletes every sandbox.
+	 * @param int $max_age Minimum idle time in seconds; 0 deletes every sandbox.
 	 */
 	private function purge_upload_sandboxes( int $max_age ): void {
 		$base_dir = realpath( rtrim( $this->upload_dir( $this->scope ), '/' ) );
@@ -510,18 +590,26 @@ class Chunked_Uploader {
 	}
 
 	/**
-	 * Seconds since an upload session started, from its metadata or, without
-	 * readable metadata, the directory's modification time.
+	 * Seconds since the last activity of an upload session: the newest of its start, from its
+	 * metadata, and the modification times of the sandbox and the files in it. A chunk, a step
+	 * that reads the upload (see assembled_file()) and a growing unpacked file each count.
 	 *
 	 * @param string $sandbox_dir Sandbox directory path.
-	 * @return int Age in seconds.
+	 * @return int Idle time in seconds.
 	 */
 	private function sandbox_age( string $sandbox_dir ): int {
 		$meta_file = $sandbox_dir . '/upload_meta.json';
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPress.PHP.NoSilencedErrors.Discouraged
-		$meta    = file_exists( $meta_file ) ? json_decode( (string) @file_get_contents( $meta_file ), true ) : null;
-		$started = is_array( $meta ) && ! empty( $meta['created_at'] ) ? (int) $meta['created_at'] : (int) filemtime( $sandbox_dir );
-		return max( 0, time() - $started );
+		$meta   = file_exists( $meta_file ) ? json_decode( (string) @file_get_contents( $meta_file ), true ) : null;
+		$latest = max( is_array( $meta ) ? (int) ( $meta['created_at'] ?? 0 ) : 0, (int) filemtime( $sandbox_dir ) );
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		foreach ( (array) @scandir( $sandbox_dir ) as $entry ) {
+			$path = $sandbox_dir . DIRECTORY_SEPARATOR . $entry;
+			if ( is_file( $path ) && ! is_link( $path ) ) {
+				$latest = max( $latest, (int) filemtime( $path ) );
+			}
+		}
+		return max( 0, time() - $latest );
 	}
 
 	/**
@@ -583,34 +671,5 @@ class Chunked_Uploader {
 		}
 
 		$this->delete_directory( $real_dir );
-	}
-
-	/**
-	 * Recursively delete a directory. Symlinks are removed as links, never
-	 * followed, so a link inside a sandbox cannot reach outside it.
-	 *
-	 * @param string $dir Directory path, already confined by the caller.
-	 */
-	private function delete_directory( string $dir ): void {
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		$entries = @scandir( $dir );
-		if ( ! is_array( $entries ) ) {
-			return;
-		}
-
-		foreach ( $entries as $entry ) {
-			if ( '.' === $entry || '..' === $entry ) {
-				continue;
-			}
-			$path = $dir . DIRECTORY_SEPARATOR . $entry;
-			if ( is_dir( $path ) && ! is_link( $path ) ) {
-				$this->delete_directory( $path );
-			} else {
-				wp_delete_file( $path );
-			}
-		}
-
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir, WordPress.PHP.NoSilencedErrors.Discouraged
-		@rmdir( $dir );
 	}
 }

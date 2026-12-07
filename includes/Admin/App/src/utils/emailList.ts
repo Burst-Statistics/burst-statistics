@@ -1,8 +1,8 @@
 import { __, sprintf } from '@wordpress/i18n';
 
 /**
- * Helpers for lists of email addresses: report recipients and alert email
- * recipients. Kept free of React so the rules can be unit tested.
+ * Helpers for email addresses and lists of them: report recipients, alert email
+ * recipients and uptime alerts. Kept free of React so the rules can be unit tested.
  */
 
 /** Maximum number of addresses, the same for reports and alerts (Alert_Preferences::MAX_RECIPIENTS). */
@@ -14,7 +14,7 @@ export const MAX_EMAIL_RECIPIENTS = 100;
  * @param {string} email Address to check.
  * @return {boolean} True for a plausible address.
  */
-const isValidEmail = ( email: string ): boolean => {
+export const isValidEmail = ( email: string ): boolean => {
 	return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test( email.trim() );
 };
 

@@ -6,7 +6,7 @@ Requires at least: 6.6
 License: GPL2
 Requires PHP: 8.0
 Tested up to: 7.2
-Stable tag: 3.7.6
+Stable tag: 3.7.7
 
 Simple, lightweight WordPress analytics with privacy-friendly visitor tracking. Cookieless and GDPR-ready. Setup in seconds, no cookie banner needed.
  
@@ -301,6 +301,38 @@ Yes. Both the free and premium plugins can be managed with Composer. Read the [C
 We value your feedback. You can [submit a support request on the WordPress forums](https://wordpress.org/support/plugin/burst-statistics/), and we will respond promptly.
 
 == Change log ==
+= 3.7.7 =
+* December 15th 2026
+* New: create campaign links with UTM tags in Burst and copy them. The visits show up under Campaigns.
+* New: on WordPress Multisite, a network overview shows the sites of your network in one place, with their trends and health checks.
+* New: when you create a goal on a hook, Burst suggests hooks it finds in your active plugins and theme.
+* New: choose whether the goal panel in the block editor shows on all blocks or only on buttons, images and links, under Settings > Advanced.
+* New: developers can change the WP Consent API category that Burst asks consent for, with the burst_consent_category filter.
+* New: delete unwanted terms from the website searches table. You can undo it for a few seconds.
+* New: the Today block compares your uptime with that of other websites using Burst.
+* Hardening: a shared link no longer uses an account that someone else registered under the name Burst reserves for link viewers, props Yannael.
+* Hardening: the AI summary in reports no longer contains links that an email program can make clickable.
+* Improvement: the AI features, such as the AI chat and Content ideas, no longer need the WordPress AI plugin. Since WordPress 7.0, a provider plugin such as AI Provider for Anthropic is enough, and a key set in an environment variable or constant also works.
+* Improvement: Burst blocks more bots and spam, such as automated tools, hits for other domains and known referrer spam on subdomains.
+* Improvement: the Do Not Track setting is now called Honor Global Privacy Control. It still covers both signals, and your choice is kept.
+* Improvement: the suggested privacy policy text follows your settings and names the cookies and how long the burst_uid cookie is kept.
+* Improvement: daily background tasks run one after another in short steps, instead of all at once.
+* Improvement: the AI summary in reports is shorter and split into paragraphs: what happened, why it matters and what to do.
+* Improvement: visitors are counted more accurately in cookieless mode.
+* Improvement: if you share anonymous usage data, it now also covers uptime monitoring, site search, Content ideas, MainWP, goals and average page load time, without page names or addresses.
+* Fix: On WordPress Multisite, shared statistics links now work on every site that creates one, not only on the first site that did.
+* Fix: in cookieless mode, hook goals were not counted on the server. They are now linked to the visit.
+* Fix: with Global Privacy Control honored, a consent tool could still make Burst set a cookie for a new visitor who sends that signal.
+* Fix: replacing the only uptime alert address left the site without one, and an unsubscribed address kept showing as confirmed.
+* Fix: settings with a value of the wrong type are refused, instead of emptying the setting or causing an error, props Pablo.
+* Fix: choosing Maybe later in the review notice no longer changes the install date, and only users who can manage Burst see the notice, props Pablo.
+* Fix: tracking stopped after restoring Burst tables from a backup made before 3.7.6. Burst now repairs this by itself.
+* Fix: saving a post without a goal no longer clears the goals cache or rebuilds the tracking script.
+* Fix: several searches processed in one batch caused extra queries and database errors in the log.
+* Fix: visits to pages with an address longer than 191 characters were not counted, for example with long titles in Cyrillic, Greek or Arabic.
+* Fix: searches in a live search window did not show their AI match.
+* Fix: a request with an invalid visitor ID caused a server error.
+
 = 3.7.6 =
 * December 1st 2026
 * New: uptime monitoring checks your site from outside WordPress and emails you when it stops responding. The Today block shows the current status and the uptime of the last 30 days. Turn it on under Settings > Notifications.

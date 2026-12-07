@@ -216,8 +216,11 @@ return [
 		'menu_id'  => 'general',
 		'group_id' => 'privacy',
 		'type'     => 'checkbox',
-		'label'    => __( "Honor 'Do Not Track' requests", 'burst-statistics' ),
-		'context'  => __( "Stop tracking visitors who have 'Do Not Track' or Global Privacy Control enabled in their browser.", 'burst-statistics' ),
+		// The id keeps its old name so existing settings carry over. The setting
+		// also honors the older Do Not Track signal, which browsers no longer send
+		// by default, so the label names Global Privacy Control only.
+		'label'    => __( 'Honor Global Privacy Control', 'burst-statistics' ),
+		'context'  => __( 'Stop tracking visitors whose browser sends a Global Privacy Control or Do Not Track signal.', 'burst-statistics' ),
 		'disabled' => false,
 		'default'  => false,
 	],
@@ -437,6 +440,29 @@ return [
 		'context'  => __( 'Stores the search term and number of results with the pageview.', 'burst-statistics' ),
 		'disabled' => false,
 		'default'  => true,
+	],
+	[
+		'id'       => 'block_editor_goal_panel',
+		'menu_id'  => 'advanced',
+		'group_id' => 'data_collection',
+		'type'     => 'radio',
+		'label'    => __( 'Show the goal panel in the block editor', 'burst-statistics' ),
+		'context'  => __( 'Blocks that already have a goal always keep the panel.', 'burst-statistics' ),
+		'help'     => __( 'Click goals only work on buttons, images and links. View goals work on any block, such as a heading or a paragraph.', 'burst-statistics' ),
+		'options'  => [
+			'clickable' => [
+				'label'       => __( 'Clickable blocks', 'burst-statistics' ),
+				'icon'        => 'mouse-pointer-click',
+				'description' => __( 'Show the panel on buttons, images and links to track clicks.', 'burst-statistics' ),
+			],
+			'all'       => [
+				'label'       => __( 'All blocks', 'burst-statistics' ),
+				'icon'        => 'layout-grid',
+				'description' => __( 'Show the panel on every block, so you can also track views.', 'burst-statistics' ),
+			],
+		],
+		'disabled' => false,
+		'default'  => 'all',
 	],
 	[
 		'id'       => 'high_traffic_mode',

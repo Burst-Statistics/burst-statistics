@@ -190,6 +190,8 @@ test( 'getGoalTrackingBlocker: detects when tracking settings are off', () => {
 		}
 	};
 	assert.strictEqual( getGoalTrackingBlocker( downloadGoal )?.type, 'downloads_off' );
+	assert.strictEqual( getGoalTrackingBlocker({ ...downloadGoal, status: 'active' })?.type, 'downloads_off' );
+	assert.strictEqual( getGoalTrackingBlocker({ ...downloadGoal, status: 'inactive' }), null, 'Activating a paused goal turns tracking on.' );
 	assert.strictEqual( getGoalTrackingBlocker( eventGoal ), null );
 
 	( globalThis as any ).window = { // eslint-disable-line @typescript-eslint/no-explicit-any

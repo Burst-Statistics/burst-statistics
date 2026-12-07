@@ -81,7 +81,7 @@ class Menu {
 	 */
 	private function remove_items_without_capability( array $menu_items ): array {
 		$menu_items = array_values( array_filter( $menu_items, 'is_array' ) );
-		$check_caps = ! $this->is_mainwp_request() && ! self::is_shareable_link_viewer();
+		$check_caps = ! self::is_shareable_link_viewer();
 
 		foreach ( $menu_items as $key => $menu_item ) {
 			$capability = $this->get_item_capability( $menu_item );

@@ -1,26 +1,5 @@
 import { generateCsv, type CsvOutput, type mkConfig } from 'export-to-csv';
-
-/**
- * Characters that make a spreadsheet read a cell as a formula. Table values
- * such as parameters, referrers and page URLs come from the public tracking
- * endpoint, so a visitor could otherwise plant a formula in the export.
- */
-const CSV_FORMULA_TRIGGERS = [ '=', '+', '-', '@', '\t', '\r' ];
-
-/**
- * Prefix a string cell with an apostrophe when a spreadsheet would run it as a formula.
- * Numbers and numeric strings stay as they are: a negative number is no formula.
- *
- * @param value Cell value.
- * @return The value, prefixed with an apostrophe when it starts with a formula trigger.
- */
-const neutralizeCsvCell = <T>( value: T ): T | string => {
-	if ( 'string' !== typeof value || '' === value.trim() || ! Number.isNaN( Number( value ) ) ) {
-		return value;
-	}
-
-	return CSV_FORMULA_TRIGGERS.includes( value[0]) ? `'${ value }` : value;
-};
+import { neutralizeCsvCell } from '@/utils/neutralizeCsvCell';
 
 // fallow-ignore-next-line complexity
 const flattenObject = ( obj: any, parentKey = '', result: Record<string, any> = {}) => { // eslint-disable-line @typescript-eslint/no-explicit-any

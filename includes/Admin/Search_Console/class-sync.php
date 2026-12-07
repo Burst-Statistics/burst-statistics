@@ -114,8 +114,8 @@ class Sync {
 			'status'           => $this->token_store->status(),
 			'is_multisite'     => is_multisite(),
 			'blog_id'          => get_current_blog_id(),
-			'site_url'         => $this->site_url(),
-			'site_url_source'  => defined( 'BURST_GSC_SITE_URL' ) && '' !== BURST_GSC_SITE_URL ? 'BURST_GSC_SITE_URL' : 'home_url',
+			'site_url'         => self::site_url(),
+			'site_url_source'  => self::has_site_url_override() ? 'BURST_GSC_SITE_URL' : 'home_url',
 			'stored_property'  => $property,
 			'property_checked' => $this->state->property_checked(),
 			'property_status'  => $this->property_status(),
@@ -180,7 +180,7 @@ class Sync {
 	 */
 	private function run_backfill( string $property, array $state, string $page_filter ): void {
 		if ( empty( $state['newest'] ) ) {
-			$state['newest'] = $this->latest_date();
+			$state['newest'] = self::latest_date();
 			$state['cursor'] = $state['newest'];
 		}
 
@@ -249,7 +249,7 @@ class Sync {
 			return;
 		}
 
-		$latest      = $this->latest_date();
+		$latest      = self::latest_date();
 		$last_synced = (string) ( $state['last_synced'] ?? '' );
 
 		$cursor = '' !== $last_synced ? $this->shift_date( $last_synced, 1 ) : $latest;
@@ -390,20 +390,30 @@ class Sync {
 				'property'       => $property,
 				'property_scope' => '' === $property ? 'not_available' : ( $exact ? 'exact' : 'broader' ),
 				'property_count' => count( $sites ),
-				'site_url'       => $this->site_url(),
+				'site_url'       => self::site_url(),
 			]
 		);
 		return $property;
 	}
 
 	/**
+	 * Whether BURST_GSC_SITE_URL (wp-config.php) sets the site URL.
+	 */
+	public static function has_site_url_override(): bool {
+		return defined( 'BURST_GSC_SITE_URL' ) && '' !== BURST_GSC_SITE_URL;
+	}
+
+	/**
 	 * The site URL matched against the account's Search Console properties.
 	 * BURST_GSC_SITE_URL (wp-config.php) overrides home_url(), so a local/staging
-	 * install can fetch data for the real site's property.
+	 * install can fetch data for the real site's property. The override is compared
+	 * literally with the stored URL, so changing its form (such as adding a trailing
+	 * slash) clears the stored terms.
 	 */
-	private function site_url(): string {
-		if ( defined( 'BURST_GSC_SITE_URL' ) && '' !== BURST_GSC_SITE_URL ) {
-			$url = BURST_GSC_SITE_URL;
+	public static function site_url(): string {
+		if ( self::has_site_url_override() ) {
+			// Read through constant(): static analysis cannot see the defined() check in the helper.
+			$url = (string) constant( 'BURST_GSC_SITE_URL' );
 			// parse_url() only finds a host when a scheme is present; tolerate a bare host.
 			if ( ! wp_parse_url( $url, PHP_URL_SCHEME ) ) {
 				$url = 'https://' . $url;
@@ -414,13 +424,79 @@ class Sync {
 	}
 
 	/**
-	 * When the site URL we fetch for changes, drop the stored terms and reset
+	 * The site URL the stored data is kept for: site_url() with the scheme of the
+	 * home option instead of the scheme of the request.
+	 *
+	 * With an http:// home option, home_url() answers https:// on an SSL request.
+	 * The hourly sync runs from WP-Cron, which any visitor starts on either
+	 * scheme, so comparing the stored URL with a URL that follows the request
+	 * cleared the stored terms and restarted the backfill whenever the scheme of
+	 * that request differed from the previous one.
+	 */
+	private static function stored_site_url(): string {
+		if ( self::has_site_url_override() ) {
+			return self::site_url();
+		}
+
+		$scheme = strtolower( (string) wp_parse_url( (string) get_option( 'home' ), PHP_URL_SCHEME ) );
+		return in_array( $scheme, [ 'http', 'https' ], true ) ? home_url( '', $scheme ) : home_url();
+	}
+
+	/**
+	 * Whether the stored URL and the current one are the same site.
+	 *
+	 * Host, port and path identify the site; the case of the host and a trailing
+	 * slash do not. A stored https:// URL of a site whose home option is http://
+	 * is the same site too: it was stored from an SSL request, when the stored URL
+	 * still followed the request. Only a home option that moved from http to
+	 * https starts over, because the https:// property holds the data from then on.
+	 *
+	 * @param string $stored  Site URL the stored data belongs to.
+	 * @param string $current Site URL to keep the data for, see stored_site_url().
+	 */
+	private function is_same_site( string $stored, string $current ): bool {
+		if ( $stored === $current ) {
+			return true;
+		}
+
+		// The override is a fixed value, so a change to it is always deliberate.
+		if ( self::has_site_url_override() ) {
+			return false;
+		}
+
+		$stored_site  = $this->normalize_url_prefix( $stored );
+		$current_site = $this->normalize_url_prefix( $current );
+		if ( null === $stored_site || null === $current_site ) {
+			return false;
+		}
+
+		if (
+			$stored_site['host'] !== $current_site['host']
+			|| $stored_site['port'] !== $current_site['port']
+			|| $stored_site['path'] !== $current_site['path']
+		) {
+			return false;
+		}
+
+		$moved_to_https = str_starts_with( $stored_site['origin'], 'http://' ) && str_starts_with( $current_site['origin'], 'https://' );
+		return ! $moved_to_https;
+	}
+
+	/**
+	 * When the site we fetch for changes, drop the stored terms and reset
 	 * resolution + sync state so a fresh match and backfill run for the new URL.
 	 */
 	private function maybe_reset_for_site_change(): void {
-		$current = $this->site_url();
+		$current = self::stored_site_url();
 		$stored  = $this->state->site_url();
 		if ( $stored === $current ) {
+			return;
+		}
+
+		if ( null !== $stored && $this->is_same_site( $stored, $current ) ) {
+			// Same site in another form: keep the data, and store the current form
+			// so a later move from http to https is still recognised.
+			$this->state->set_site_url( $current );
 			return;
 		}
 
@@ -461,12 +537,18 @@ class Sync {
 	 * Pick the most specific verified property containing this site: an exact URL
 	 * prefix, the longest broader URL prefix, then the most-specific Domain
 	 * property. Broader properties are isolated with a page filter when queried.
+	 * For an http:// site URL an https:// URL prefix matches too, ranked below its
+	 * http:// counterpart: the scheme of the site URL follows the request that
+	 * resolves the property, and a site with an http:// home option that is served
+	 * over https has its data in the https:// property on either request. The
+	 * reverse never matches: an http:// property of an https:// site is a leftover
+	 * from before the site moved.
 	 *
 	 * @param array $sites siteEntry[] from list_sites().
 	 * @return array{property:string,exact:bool}
 	 */
 	private function match_property( array $sites ): array {
-		$target = $this->normalize_url_prefix( $this->site_url() );
+		$target = $this->normalize_url_prefix( self::site_url() );
 		if ( null === $target ) {
 			return [
 				'property' => '',
@@ -479,6 +561,9 @@ class Sync {
 		$prefix_size  = 0;
 		$domain_match = '';
 		$domain_size  = 0;
+		$scheme_exact = '';
+		$scheme_match = '';
+		$scheme_size  = 0;
 
 		foreach ( $sites as $entry ) {
 			$url  = isset( $entry['siteUrl'] ) ? (string) $entry['siteUrl'] : '';
@@ -517,12 +602,32 @@ class Sync {
 			) {
 				$prefix_match = $url;
 				$prefix_size  = strlen( $property['path'] );
+				continue;
+			}
+
+			$is_https_for_http_site = str_starts_with( $target['origin'], 'http://' ) && str_starts_with( $property['origin'], 'https://' );
+			if (
+				! $is_https_for_http_site
+				|| $property['host'] !== $target['host']
+				|| $property['port'] !== $target['port']
+			) {
+				continue;
+			}
+
+			if ( $property['path'] === $target['path'] ) {
+				$scheme_exact = $url;
+				continue;
+			}
+
+			if ( str_starts_with( $target['path'], $property['path'] ) && strlen( $property['path'] ) > $scheme_size ) {
+				$scheme_match = $url;
+				$scheme_size  = strlen( $property['path'] );
 			}
 		}
 
-		if ( '' !== $exact_match ) {
+		if ( '' !== $exact_match || '' !== $scheme_exact ) {
 			return [
-				'property' => $exact_match,
+				'property' => '' !== $exact_match ? $exact_match : $scheme_exact,
 				'exact'    => true,
 			];
 		}
@@ -533,7 +638,7 @@ class Sync {
 			];
 		}
 		return [
-			'property' => $domain_match,
+			'property' => '' !== $domain_match ? $domain_match : $scheme_match,
 			'exact'    => false,
 		];
 	}
@@ -581,8 +686,13 @@ class Sync {
 		}
 
 		$property_url = $this->normalize_url_prefix( $property );
-		$site_url     = $this->normalize_url_prefix( $this->site_url() );
-		return null !== $property_url && null !== $site_url && $property_url['url'] === $site_url['url'];
+		$site_url     = $this->normalize_url_prefix( self::site_url() );
+		// The same host, port and path on the other scheme is exact too, see match_property().
+		return null !== $property_url
+			&& null !== $site_url
+			&& $property_url['host'] === $site_url['host']
+			&& $property_url['port'] === $site_url['port']
+			&& $property_url['path'] === $site_url['path'];
 	}
 
 	/**
@@ -598,7 +708,7 @@ class Sync {
 	 * tolerant because Google may report the canonical URL under either variant.
 	 */
 	private function page_filter_expression(): string {
-		$site = $this->normalize_url_prefix( $this->site_url() );
+		$site = $this->normalize_url_prefix( self::site_url() );
 		if ( null === $site ) {
 			return '';
 		}
@@ -624,7 +734,7 @@ class Sync {
 	/**
 	 * Most recent day worth requesting (today minus the data lag), Y-m-d in UTC.
 	 */
-	private function latest_date(): string {
+	public static function latest_date(): string {
 		return gmdate( 'Y-m-d', time() - self::LAG_DAYS * DAY_IN_SECONDS );
 	}
 
@@ -704,8 +814,8 @@ class Sync {
 			return [];
 		}
 
-		$start = isset( $args['date_start'] ) ? gmdate( 'Y-m-d', (int) $args['date_start'] ) : $this->shift_date( $this->latest_date(), -27 );
-		$end   = isset( $args['date_end'] ) ? gmdate( 'Y-m-d', (int) $args['date_end'] ) : $this->latest_date();
+		$start = isset( $args['date_start'] ) ? gmdate( 'Y-m-d', (int) $args['date_start'] ) : $this->shift_date( self::latest_date(), -27 );
+		$end   = isset( $args['date_end'] ) ? gmdate( 'Y-m-d', (int) $args['date_end'] ) : self::latest_date();
 
 		return $this->store->query_top( $property, $start, $end );
 	}

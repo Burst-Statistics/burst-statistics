@@ -27,13 +27,24 @@ final class Admin_Options {
 	private static array $loaded = [];
 
 	/**
+	 * Category locks this request holds, as nesting depth keyed by lock name.
+	 *
+	 * Lets a write inside with_lock() reuse the lock instead of asking MySQL
+	 * for it again, which does not depend on GET_LOCK being re-entrant.
+	 *
+	 * @var array<string, int>
+	 */
+	private static array $held_locks = [];
+
+	/**
 	 * Get a value from a category.
 	 *
 	 * @param string $category      Category name.
 	 * @param string $name          Option name.
 	 * @param mixed  $default_value Default value.
+	 * @param bool   $force         Whether to bypass request and object caches.
 	 */
-	public static function get( string $category, string $name, mixed $default_value = null ): mixed {
+	public static function get( string $category, string $name, mixed $default_value = null, bool $force = false ): mixed {
 		$category = sanitize_key( $category );
 		$name     = sanitize_key( $name );
 
@@ -41,9 +52,81 @@ final class Admin_Options {
 			return $default_value;
 		}
 
-		$options = self::load( $category );
+		$options = self::load( $category, $force );
 		$value   = array_key_exists( $name, $options ) ? $options[ $name ] : $default_value;
 		return apply_filters( "burst_admin_option_{$category}_$name", $value, $name, $category );
+	}
+
+	/**
+	 * Read backend state owned by the current network rather than any individual site.
+	 *
+	 * @param string               $category Category name.
+	 * @param string               $name Option name.
+	 * @param array<string, mixed> $default_value Default array state.
+	 * @param bool                 $fresh Bypass the WordPress option cache after acquiring a caller's lock.
+	 * @return array<string, mixed> The stored array state or its default.
+	 */
+	public static function get_network( string $category, string $name, array $default_value = [], bool $fresh = false ): array {
+		$option     = self::option_name( sanitize_key( $category ) );
+		$network_id = get_current_network_id();
+		if ( $fresh ) {
+			wp_cache_delete( $network_id . ':' . $option, 'site-options' );
+			wp_cache_delete( $network_id . ':notoptions', 'site-options' );
+		}
+		$options = get_network_option( $network_id, $option, [] );
+		$value   = is_array( $options ) ? ( $options[ sanitize_key( $name ) ] ?? $default_value ) : $default_value;
+		return is_array( $value ) ? $value : $default_value;
+	}
+
+	/**
+	 * Write a network-owned category under its own cross-request lock.
+	 *
+	 * @param string               $category Category name.
+	 * @param string               $name Option name.
+	 * @param array<string, mixed> $value The network-owned array state.
+	 * @return bool Whether the stored value matches the requested value.
+	 */
+	public static function update_network( string $category, string $name, array $value ): bool {
+		$category = sanitize_key( $category );
+		$name     = sanitize_key( $name );
+		if ( '' === $category || '' === $name || ! self::acquire_lock( $category, true ) ) {
+			return false;
+		}
+		try {
+			$network_id = get_current_network_id();
+			$option     = self::option_name( $category );
+			wp_cache_delete( $network_id . ':' . $option, 'site-options' );
+			wp_cache_delete( $network_id . ':notoptions', 'site-options' );
+			$options = get_network_option( $network_id, $option, [] );
+			$options = is_array( $options ) ? $options : [];
+			if ( array_key_exists( $name, $options ) && $value === $options[ $name ] ) {
+				return true;
+			}
+			$options[ $name ] = $value;
+			return update_network_option( $network_id, $option, $options );
+		} finally {
+			self::release_lock( $category, true );
+		}
+	}
+
+	/**
+	 * Get every value of a category, read from the database.
+	 *
+	 * For categories that hold one key per item; the values are not passed
+	 * through the per-key filter of get().
+	 *
+	 * @param string $category Category name.
+	 * @return array<string, mixed> Values keyed by option name.
+	 */
+	public static function get_all( string $category ): array {
+		$category = sanitize_key( $category );
+		if ( '' === $category ) {
+			return [];
+		}
+
+		$stored = self::read_stored( $category );
+		self::remember( $category, $stored );
+		return $stored;
 	}
 
 	/**
@@ -155,10 +238,71 @@ final class Admin_Options {
 	}
 
 	/**
+	 * Run a callback while this request holds the category lock.
+	 *
+	 * Writes to the category inside the callback reuse the lock, and reads see
+	 * the stored row: the cached copies are dropped once the lock is held, so a
+	 * value built from a read inside the callback does not overwrite what
+	 * another request stored before. A caller that
+	 * writes the category inside its own transaction commits from the callback,
+	 * so no other writer reads the row between the write and the commit and
+	 * overwrites it with its stale copy.
+	 *
+	 * Side effect: when the callback does not return true, the cached copies
+	 * of the category are dropped, because the caller rolls back what the
+	 * callback wrote. Known limit: a request killed before its commit leaves
+	 * the uncommitted value in a persistent object cache until the option is
+	 * written again; a reader that must not act on such a value reads inside
+	 * with_lock(), which drops the cached copies first.
+	 *
+	 * @param string           $category Category name.
+	 * @param callable(): bool $callback Work to do under the lock; returns whether it succeeded.
+	 * @return bool False when the lock could not be acquired, otherwise the callback's result.
+	 */
+	public static function with_lock( string $category, callable $callback ): bool {
+		$category = sanitize_key( $category );
+		// A busy lock is no dropped write here: the caller learns it from the false result.
+		if ( '' === $category || ! self::acquire_lock( $category, false, false ) ) {
+			return false;
+		}
+
+		$is_done = false;
+		try {
+			self::forget( $category );
+			$is_done = true === $callback();
+			return $is_done;
+		} finally {
+			if ( ! $is_done ) {
+				self::forget( $category );
+			}
+			self::release_lock( $category );
+		}
+	}
+
+	/**
+	 * Drop the request and object cache copies of a category, so the next read loads the stored row.
+	 *
+	 * @param string $category Category name.
+	 */
+	private static function forget( string $category ): void {
+		$key         = self::cache_key( $category );
+		$option_name = self::option_name( $category );
+		unset( self::$loaded[ $key ], self::$options[ $key ] );
+		wp_cache_delete( $option_name, 'options' );
+
+		// A row that was missing earlier in the request is remembered as missing; another request may have created it since.
+		$notoptions = wp_cache_get( 'notoptions', 'options' );
+		if ( is_array( $notoptions ) && isset( $notoptions[ $option_name ] ) ) {
+			unset( $notoptions[ $option_name ] );
+			wp_cache_set( 'notoptions', $notoptions, 'options' );
+		}
+	}
+
+	/**
 	 * Load one category once per request.
 	 *
 	 * @param string $category Category name.
-	 * @param bool   $force Whether to bypass request and WordPress option caches.
+	 * @param bool   $force Whether to bypass request and WordPress option caches, including a notoptions entry.
 	 * @return array<string, mixed>
 	 */
 	private static function load( string $category, bool $force = false ): array {
@@ -166,8 +310,7 @@ final class Admin_Options {
 		$key         = self::cache_key( $category );
 
 		if ( $force ) {
-			unset( self::$loaded[ $key ], self::$options[ $key ] );
-			wp_cache_delete( $option_name, 'options' );
+			self::forget( $category );
 		} elseif ( isset( self::$loaded[ $key ] ) ) {
 			return self::$options[ $key ];
 		}
@@ -238,18 +381,27 @@ final class Admin_Options {
 	}
 
 	/**
-	 * Acquire the category-specific database mutex. Write paths only, so a
-	 * failure is a dropped write and is reported as one.
+	 * Acquire the category-specific database mutex.
 	 *
-	 * @param string $category Category name.
+	 * @param string $category    Category name.
+	 * @param bool   $network     Whether to take the network lock of the category.
+	 * @param bool   $is_dropping Whether a failure drops a write, so it is reported as one.
 	 */
-	private static function acquire_lock( string $category ): bool {
+	private static function acquire_lock( string $category, bool $network = false, bool $is_dropping = true ): bool {
 		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- MySQL advisory lock is the cross-request mutex.
-		if ( 1 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 2 )', self::lock_name( $category ) ) ) ) {
+		$lock_name = self::lock_name( $category, $network );
+		if ( isset( self::$held_locks[ $lock_name ] ) ) {
+			++self::$held_locks[ $lock_name ];
 			return true;
 		}
-		self::report_failed_write( $category, 'lock' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- MySQL advisory lock is the cross-request mutex.
+		if ( 1 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 2 )', $lock_name ) ) ) {
+			self::$held_locks[ $lock_name ] = 1;
+			return true;
+		}
+		if ( $is_dropping ) {
+			self::report_failed_write( $category, 'lock' );
+		}
 		return false;
 	}
 
@@ -265,15 +417,24 @@ final class Admin_Options {
 		do_action( 'burst_admin_option_write_failed', $category, $reason );
 	}
 
-	/** Release the category-specific database mutex. */
-	private static function release_lock( string $category ): void {
+	/** Release the category-specific database mutex once the outermost holder in this request is done. */
+	private static function release_lock( string $category, bool $network = false ): void {
 		global $wpdb;
+		$lock_name = self::lock_name( $category, $network );
+		if ( isset( self::$held_locks[ $lock_name ] ) && 0 < --self::$held_locks[ $lock_name ] ) {
+			return;
+		}
+		unset( self::$held_locks[ $lock_name ] );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Releases the matching advisory lock.
-		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', self::lock_name( $category ) ) );
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $lock_name ) );
 	}
 
 	/** Build a site-specific advisory lock name. */
-	private static function lock_name( string $category ): string {
+	private static function lock_name( string $category, bool $network = false ): string {
+		if ( $network ) {
+			global $wpdb;
+			return 'burst_network_options_' . substr( hash( 'sha256', $wpdb->base_prefix . ':' . get_current_network_id() . ':' . $category ), 0, 32 );
+		}
 		global $wpdb;
 		return 'burst_admin_options_' . substr( hash( 'sha256', $wpdb->prefix . ':' . $category ), 0, 32 );
 	}

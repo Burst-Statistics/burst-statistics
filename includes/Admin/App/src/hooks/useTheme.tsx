@@ -6,7 +6,7 @@ import {
 	useMemo,
 	useState
 } from 'react';
-import { getLocalStorage, removeLocalStorage, setLocalStorage } from '@/utils/api';
+import { getLocalStorage, removeLocalStorage, setLocalStorage } from '@/utils/storage';
 
 type ThemeMode = 'light' | 'dark';
 type ThemePreference = ThemeMode | 'system';
@@ -93,6 +93,11 @@ const getAppWrapperElement = () => {
 		return legacyWrapper;
 	}
 
+	const networkContainer = document.getElementById( 'burst-network' );
+	if ( networkContainer ) {
+		return networkContainer;
+	}
+
 	const container = document.getElementById( 'burst-statistics' );
 	return container?.parentElement || null;
 };
@@ -107,7 +112,7 @@ const applyThemeToContainer = ( theme: ThemeMode ) => {
 		wrapper.classList.add( 'burst-statistics-wrapper' );
 	}
 
-	const container = document.getElementById( 'burst-statistics' );
+	const container = document.getElementById( 'burst-statistics' ) || document.getElementById( 'burst-network' );
 	if ( container ) {
 		container.classList.toggle( 'dark', 'dark' === theme );
 	}

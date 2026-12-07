@@ -387,6 +387,50 @@ final class Page_Url_Id_Migration {
 	}
 
 	/**
+	 * Whether the statistics table lost the column after the migration
+	 * published it: hit writes or page reads still use page_url_id while
+	 * the table has none. That happens when the burst tables are restored
+	 * from a backup made before the migration while the options stay, as
+	 * dbDelta never adds the column to an existing table. Every hit insert
+	 * and dictionary page read then fails until restart() runs.
+	 *
+	 * @return bool True when the published column is missing.
+	 */
+	public function column_lost(): bool {
+		$is_published = $this->page_url_id_writes_ready() || ( new Page_Url_Read_Selection() )->is_enabled();
+		return $is_published
+			&& $this->table_exists( 'burst_statistics' )
+			&& ! $this->column_exists( 'burst_statistics', 'page_url_id' );
+	}
+
+	/**
+	 * Return a table that lost the column to the state before the
+	 * migration, so the armed initial task adds it again and backfills
+	 * every hit. Side effects: the task metadata of both tasks is cleared
+	 * (the old cutoff and scan positions describe the table that is gone),
+	 * then hit writes and page reads switch back to the legacy columns and
+	 * the db cache generation is bumped, so no cached page identifiers of
+	 * the old table are used.
+	 *
+	 * The metadata goes first: while the options still publish the column,
+	 * column_lost() keeps reporting the table, so a failed write or a
+	 * request that dies here is retried on the next dispatcher run.
+	 *
+	 * @return bool Whether the metadata was cleared; false leaves the column published.
+	 */
+	public function restart(): bool {
+		if ( ! $this->save_metadata( self::TASK, [] ) || ! $this->save_metadata( self::REPAIR_TASK, [] ) ) {
+			self::error_log( 'The statistics table lost its page_url_id column, but the page dictionary migration state could not be reset; retrying on the next run.' );
+			return false;
+		}
+		update_option( 'burst_page_url_id_write_ready', false, true );
+		update_option( Page_Url_Read_Selection::MODE_OPTION, 'legacy', false );
+		self::bump_db_cache_generation();
+		self::error_log( 'The statistics table lost its page_url_id column, probably restored from an older backup; the page dictionary migration runs again.' );
+		return true;
+	}
+
+	/**
 	 * Whether the daily maintenance probe has not run yet today (UTC).
 	 *
 	 * @return bool True when today's probe is still to run.

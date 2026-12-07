@@ -102,7 +102,7 @@ class Token_Store {
 		// invalid_request from a relay hiccup) leaves the still-valid refresh
 		// token in place so a later refresh can recover.
 		if ( isset( $response['error'] ) && 'invalid_grant' === $response['error'] ) {
-			$this->flag_needs_reconnect();
+			$this->flag_needs_reconnect( 'invalid_grant' );
 			return false;
 		}
 
@@ -116,13 +116,26 @@ class Token_Store {
 	}
 
 	/**
-	 * Best-effort revoke of the refresh token at Google. Local deletion happens
-	 * regardless of the outcome (see disconnect()).
+	 * Revoke the stored refresh token at Google.
+	 *
+	 * Google grants are scoped per Google account and OAuth client, so calling
+	 * this revokes access for every site sharing the same Google account.
+	 *
+	 * @return bool True when the token was revoked, already invalid at Google,
+	 *              or absent locally; false on a transient failure, or when a
+	 *              token is stored but can no longer be decrypted.
 	 */
-	public function revoke(): void {
+	public function revoke(): bool {
+		$data = $this->raw();
+		if ( empty( $data['refresh_token'] ) ) {
+			return true;
+		}
+
+		// A stored token that no longer decrypts (changed salts or key) cannot be
+		// sent to Google, so nothing is revoked and the caller must not claim so.
 		$refresh = $this->get_refresh_token();
 		if ( '' === $refresh ) {
-			return;
+			return false;
 		}
 
 		$endpoint = 'https://oauth2.googleapis.com/revoke';
@@ -148,13 +161,48 @@ class Token_Store {
 				'duration_ms' => (int) round( ( microtime( true ) - $started ) * 1000 ),
 			]
 		);
+
+		if ( is_wp_error( $response ) ) {
+			return false;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 === $code ) {
+			return true;
+		}
+
+		// Google returns 400 invalid_token when the grant was already revoked or expired.
+		if ( 400 === $code ) {
+			$decoded = json_decode( wp_remote_retrieve_body( $response ), true );
+			if ( is_array( $decoded ) && 'invalid_token' === ( $decoded['error'] ?? '' ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
 	 * Delete the stored token set.
+	 *
+	 * @return bool True if the token option was deleted or already absent; false on DB failure.
 	 */
-	public function delete(): void {
-		delete_option( self::OPTION );
+	public function delete(): bool {
+		if ( false === get_option( self::OPTION ) ) {
+			return true;
+		}
+		$deleted = delete_option( self::OPTION );
+		if ( ! $deleted ) {
+			// WordPress core adds the option to `notoptions` before checking $wpdb->delete(),
+			// so undo that cache entry when the DB delete fails to keep get_option() accurate.
+			$notoptions = wp_cache_get( 'notoptions', 'options' );
+			if ( is_array( $notoptions ) && isset( $notoptions[ self::OPTION ] ) ) {
+				unset( $notoptions[ self::OPTION ] );
+				wp_cache_set( 'notoptions', $notoptions, 'options' );
+			}
+			wp_cache_delete( self::OPTION, 'options' );
+		}
+		return $deleted;
 	}
 
 	/**
@@ -168,6 +216,17 @@ class Token_Store {
 			return 'disconnected';
 		}
 		return empty( $data['needs_reconnect'] ) ? 'connected' : 'needs-reconnect';
+	}
+
+	/**
+	 * Reason the connection requires a reconnect (e.g. invalid_grant), or '' when none is stored.
+	 */
+	public function reconnect_reason(): string {
+		$data = $this->raw();
+		if ( empty( $data['refresh_token'] ) || empty( $data['needs_reconnect'] ) ) {
+			return '';
+		}
+		return sanitize_key( (string) ( $data['reconnect_reason'] ?? '' ) );
 	}
 
 	/**
@@ -235,14 +294,29 @@ class Token_Store {
 	}
 
 	/**
-	 * Mark the connection as needing a reconnect.
+	 * Record that the grant was revoked at Google while the tokens are still
+	 * stored, so the connection reads as needing a reconnect.
 	 */
-	private function flag_needs_reconnect(): void {
+	public function mark_grant_revoked(): void {
+		$this->flag_needs_reconnect( 'invalid_grant' );
+	}
+
+	/**
+	 * Mark the connection as needing a reconnect, optionally storing the error reason.
+	 *
+	 * @param string $reason Terminal OAuth error code such as invalid_grant.
+	 */
+	private function flag_needs_reconnect( string $reason = '' ): void {
 		$data = $this->raw();
 		if ( empty( $data ) ) {
 			return;
 		}
 		$data['needs_reconnect'] = true;
+		if ( '' !== $reason ) {
+			$data['reconnect_reason'] = sanitize_key( $reason );
+		} else {
+			unset( $data['reconnect_reason'] );
+		}
 		update_option( self::OPTION, $data, false );
 	}
 

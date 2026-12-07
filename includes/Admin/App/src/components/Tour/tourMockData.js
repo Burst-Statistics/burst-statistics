@@ -1,4 +1,7 @@
 import { __ } from '@wordpress/i18n';
+
+// Relative path: the dashboard widget also bundles this file, through api.js, and has no '@' alias.
+import { isTourActive } from '../../utils/isTourActive';
 import {
 	PAGES,
 	SOURCES,
@@ -17,16 +20,6 @@ import {
 	locationRows,
 	datasetFilterOptions
 } from './tourMockDataset';
-
-const isTourActive = () => {
-	if ( 'undefined' === typeof window ) {
-		return false;
-	}
-	if ( 'function' === typeof window.__burst_is_tour_active ) {
-		return window.__burst_is_tour_active();
-	}
-	return new URLSearchParams( window.location.search ).has( 'tour' );
-};
 
 const defaultMockGoals = [
 	{
@@ -551,6 +544,28 @@ export const getFrontendTourMockData = ( path, method = 'GET', body = {}) => {
 			predefinedGoals: mockPredefinedGoals,
 			goal_limit: -1,
 			active_goals_count: dynamicMockGoals.length
+		};
+	}
+
+	// 4b. Hook autocomplete suggestions (/burst/v1/goals/hooks).
+	if ( 'goals/hooks' === cleanPath ) {
+		const rawSearch = ( query.get( 'search' ) || '' ).trim().toLowerCase();
+		const sampleHooks = [
+			'wpcf7_mail_sent',
+			'gform_after_submission',
+			'wpforms_process_complete',
+			'woocommerce_thankyou',
+			'woocommerce_add_to_cart'
+		];
+		const hooks = '' === rawSearch ?
+			sampleHooks :
+			[
+				...sampleHooks.filter( ( h ) => h.toLowerCase().startsWith( rawSearch ) ),
+				...sampleHooks.filter( ( h ) => ! h.toLowerCase().startsWith( rawSearch ) && h.toLowerCase().includes( rawSearch ) )
+			];
+		return {
+			request_success: true,
+			hooks
 		};
 	}
 
@@ -1465,26 +1480,46 @@ export const getFrontendTourMockData = ( path, method = 'GET', body = {}) => {
 						post_id: 1,
 						date: new Date( now * 1000 - 7 * 86400000 ).toISOString(),
 						timestamp: now - 7 * 86400,
+						first_timestamp: now - 7 * 86400 - 5400,
 						author: 'Admin',
+						authors: [ 'Editor', 'Admin' ],
+						revision_count: 3,
 						visitors_after: 840,
 						score_before: 68,
 						score_after: 84,
 						change_percent: 23.5,
 						confidence: 'high',
-						description: 'Redesigned hero section & updated CTA copy'
+						description: 'Redesigned hero section & updated CTA copy',
+						sessions_before: 410,
+						sessions_after: 460,
+						conversions_before: 12,
+						conversions_after: 21,
+						has_enough_conversions: true,
+						conversion_rate_before: 2.9,
+						conversion_rate_after: 4.6
 					},
 					{
 						id: 102,
 						post_id: 1,
 						date: new Date( now * 1000 - 3 * 86400000 ).toISOString(),
 						timestamp: now - 3 * 86400,
+						first_timestamp: now - 3 * 86400,
 						author: 'Editor',
+						authors: [ 'Editor' ],
+						revision_count: 1,
 						visitors_after: 420,
 						score_before: 84,
 						score_after: 87,
 						change_percent: 3.6,
 						confidence: 'moderate',
-						description: 'Added interactive product preview widget'
+						description: 'Added interactive product preview widget',
+						sessions_before: 150,
+						sessions_after: 160,
+						conversions_before: 2,
+						conversions_after: 3,
+						has_enough_conversions: false,
+						conversion_rate_before: null,
+						conversion_rate_after: null
 					}
 				]
 			}

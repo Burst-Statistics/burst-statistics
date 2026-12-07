@@ -9,7 +9,9 @@ module.exports = {
   target: 'web',
   entry: {
     index: path.resolve( __dirname, 'src/index.tsx' ),
-    editor: path.resolve( __dirname, 'src/editor.tsx' )
+    editor: path.resolve( __dirname, 'src/editor.tsx' ),
+    'campaign-posts': path.resolve( __dirname, 'src/campaign-posts.tsx' ),
+    network: path.resolve( __dirname, 'src/network/index.tsx' )
   },
   externals: {
     ...( defaultConfig.externals || {}),
