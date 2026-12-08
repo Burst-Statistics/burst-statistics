@@ -13,10 +13,10 @@ burst.pageWeight = {
   /** Whether a sample has already been handed to a hit. */
   sampled: false,
 
-  /** Measured bytes, or null until the quiet-period snapshot runs. */
-  bytes: null,
+  /** Measured sample in hit format (see readSample()), or null until the quiet-period snapshot runs. */
+  sample: null,
 
-  /** The URL the bytes were measured on. */
+  /** The URL the sample was measured on. */
   url: null,
 
   /**
@@ -53,7 +53,7 @@ burst.pageWeight = {
    * two chances — the exit hit and an SPA navigation flush — and both ask this,
    * so it is spelled once.
    *
-   * The bytes check is a loose != null on purpose: a strict !== null lets
+   * The sample check is a loose != null on purpose: a strict !== null lets
    * undefined through. The exit hit then reports { url: this.url } with the url
    * also undefined, which overwrites location.href and costs that hit its time
    * on page.
@@ -61,7 +61,7 @@ burst.pageWeight = {
    * @returns {boolean}
    */
   hasUndelivered() {
-    return this.isWanted() && this.bytes != null;
+    return this.isWanted() && this.sample != null;
   },
 
   /**
@@ -121,13 +121,13 @@ burst.pageWeight = {
         return;
       }
 
-      // Snapshot page weight and URL at the quiet moment; delivery happens with
+      // Snapshot page weight, timing and URL at the quiet moment; delivery happens with
       // the exit hit, so no extra request is needed. Use currentUrl instead of
       // location.href so URL changes via pushState/replaceState don't associate
       // bytes measured for the original pageview with the new URL.
-      const bytes = this.readBytes();
-      if (bytes !== null) {
-        this.bytes = bytes;
+      const sample = this.readSample();
+      if (sample !== null) {
+        this.sample = sample;
         this.url = burst.tracking.currentUrl;
         // A sample can arrive after an exit hit has already gone out: a tab
         // opened in the background is hidden from the start, so its exit hit
@@ -164,25 +164,39 @@ burst.pageWeight = {
   },
 
   /**
-   * Read initial page weight (navigation + resource transfer sizes) now. Returns
-   * null when Resource Timing has no navigation entry to anchor the measurement.
-   * Called for the quiet-period snapshot.
+   * Read the sample in the format the hit sends it: the initial page weight
+   * (navigation + resource transfer sizes) and, when known, the load time and
+   * TTFB. Building it once in hit format keeps the tracker within its weight
+   * budget. Returns null when Resource Timing has no navigation entry to anchor
+   * the measurement. Called for the quiet-period snapshot.
    *
-   * @returns {number|null}
+   * @returns {{page_weight_bytes: number, page_load_ms?: number, page_ttfb_ms?: number}|null}
    */
-  readBytes() {
-    const nav = performance.getEntriesByType('navigation')[0];
+  readSample() {
+    const nav = performance?.getEntriesByType?.('navigation')?.[0];
     if (!nav) return null;
 
-    return nav.transferSize +
-      performance.getEntriesByType('resource')
-        .reduce((total, resource) => total + (resource.transferSize || 0), 0);
+    const activation = nav.activationStart || 0;
+    const loadMs = Math.round((nav.loadEventEnd || 0) - activation);
+    const ttfbMs = Math.round((nav.responseStart || 0) - activation);
+    const sample = {
+      page_weight_bytes: nav.transferSize + performance.getEntriesByType('resource')
+        .reduce((total, resource) => total + (resource.transferSize || 0), 0),
+    };
+
+    if (loadMs > 0) {
+      sample.page_load_ms = loadMs;
+      if (ttfbMs > 0) {
+        sample.page_ttfb_ms = ttfbMs;
+      }
+    }
+    return sample;
   },
 
   /**
    * Hand the undelivered sample to the hit being sent, once.
    *
-   * @returns {{page_weight_bytes?: number}} The hit data to merge in.
+   * @returns {{page_weight_bytes?: number, page_load_ms?: number, page_ttfb_ms?: number}} The hit data to merge in.
    */
   takeSample() {
     // Only the quiet-period snapshot is trusted: it captures initial page weight
@@ -195,10 +209,7 @@ burst.pageWeight = {
     }
 
     this.sampled = true;
-
-    return {
-      page_weight_bytes: this.bytes
-    };
+    return this.sample;
   },
 
   /**
@@ -207,7 +218,7 @@ burst.pageWeight = {
    */
   reset() {
     this.eligible = false;
-    this.bytes = null;
+    this.sample = null;
     this.url = null;
   },
 };

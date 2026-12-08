@@ -11,6 +11,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	return;
 }
 
+require_once dirname( __DIR__, 2 ) . '/bot-regex.php';
+require_once dirname( __DIR__, 2 ) . '/buffer-request-headers.php';
+
 use Burst\Admin\Statistics\Page_Weight_Store;
 use Burst\Frontend\Endpoint;
 use Burst\Frontend\Events\Events;
@@ -157,7 +160,42 @@ class Tracking {
 			return 'ip blocked';
 		}
 
-		$sanitized_data = $this->prepare_tracking_data( $data, $resolve_lookup_ids );
+		$has_http_ua = isset( $_SERVER['HTTP_USER_AGENT'] );
+		$header_ua   = $has_http_ua ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
+		$payload_ua  = isset( $data['user_agent'] ) ? (string) $data['user_agent'] : '';
+
+		if ( ! $is_test_hit ) {
+			// If an HTTP User-Agent header was explicitly sent but is empty, reject.
+			if ( $has_http_ua && '' === trim( $header_ua ) && '' === trim( $payload_ua ) ) {
+				self::error_log( 'Hit rejected: empty HTTP User-Agent header.' );
+				return 'bot user agent';
+			}
+
+			// Validate payload user_agent if provided and non-empty (update hits intentionally omit it).
+			if ( '' !== trim( $payload_ua ) && $this->is_bot_user_agent( $payload_ua ) ) {
+				self::error_log( 'Hit rejected: bot or automated user agent detected in payload.' );
+				return 'bot user agent';
+			}
+
+			// Validate the HTTP User-Agent header too, not only when the payload omits one: a
+			// JavaScript-rendering crawler can identify itself in the header while its renderer
+			// reports a plain browser UA to navigator.userAgent (OAI-SearchBot does this). A header
+			// equal to the payload UA was already checked above, so it is skipped.
+			$header_ua_trimmed = trim( $header_ua );
+			if ( '' !== $header_ua_trimmed && trim( $payload_ua ) !== $header_ua_trimmed && $this->is_bot_user_agent( $header_ua ) ) {
+				self::error_log( 'Hit rejected: bot or automated HTTP User-Agent header.' );
+				return 'bot user agent';
+			}
+		}
+
+		$destructured_url = $this->sanitize_url( $data['url'] ?? '' );
+		$hit_host         = $destructured_url['host'] ?? '';
+		if ( ! $is_test_hit && apply_filters( 'burst_reject_unallowed_hosts', false ) && ! $this->is_allowed_tracking_host( $hit_host ) ) {
+			self::error_log( 'Hit rejected: hostname does not match allowed site domains.' );
+			return 'invalid host';
+		}
+
+		$sanitized_data = $this->prepare_tracking_data( $data, $resolve_lookup_ids, $destructured_url );
 
 		if ( $this->blocked_by_custom_block_rules( $sanitized_data ) ) {
 			self::error_log( 'Custom block rule prevented tracking.' );
@@ -185,9 +223,10 @@ class Tracking {
 	 * @param array<string, mixed>      $sanitized_data Sanitized hit data array from sanitize_hit().
 	 * @param array<string, mixed>|null $previous_hit   Previous hit data, if already looked up.
 	 * @param string|null               $hit_type       Hit type ('create' or 'update'), or null to auto-detect.
+	 * @param bool                      $store_fingerprint Whether to associate the browser's PHP session. False for background ingestion.
 	 * @return array<string, mixed>|string Resolved hit context array on success, or failure string.
 	 */
-	public function resolve_hit( array $sanitized_data, ?array $previous_hit = null, ?string $hit_type = null ): array|string {
+	public function resolve_hit( array $sanitized_data, ?array $previous_hit = null, ?string $hit_type = null, bool $store_fingerprint = true ): array|string {
 		$hit_time = (int) ( $sanitized_data['hit_time'] ?? time() );
 
 		if ( null === $hit_type ) {
@@ -285,7 +324,9 @@ class Tracking {
 		}
 
 		if ( ! empty( $statistic['fingerprint'] ) && empty( $statistic['uid'] ) ) {
-			$this->store_fingerprint_in_session( (string) $statistic['fingerprint'], $should_load_ecommerce );
+			if ( $store_fingerprint ) {
+				$this->store_fingerprint_in_session( (string) $statistic['fingerprint'], $should_load_ecommerce );
+			}
 			$statistic['uid'] = $statistic['fingerprint'];
 		}
 		unset( $statistic['fingerprint'] );
@@ -471,8 +512,11 @@ class Tracking {
 	public function handle_statistic_created( int $statistic_id, array $statistic, string $search_term = '', array $external_link_urls = [], array $events = [] ): void {
 		$statistic['ID'] = $statistic_id;
 		if ( '' !== $search_term ) {
-			$frontend_search = new Search();
-			$frontend_search->init();
+			// One listener per process: a second one repeats the lookup for every later hit,
+			// which adds up when the buffer ingests a batch of hits in one request.
+			if ( ! Search::has_pending_search_listener() ) {
+				( new Search() )->init();
+			}
 			$statistic['search_term'] = $search_term;
 		}
 
@@ -504,8 +548,10 @@ class Tracking {
 			return 0;
 		}
 
-		$valid_hits    = [];
-		$backup_server = $_SERVER;
+		$valid_hits = [];
+		// The request of each valid hit, by the index of the hit in $valid_hits.
+		$valid_requests = [];
+		$backup_server  = $_SERVER;
 
 		// 1. Sanitize all entries with sanitize_hit(), dropping invalid or blocked hits.
 		foreach ( $entries as $entry ) {
@@ -515,19 +561,13 @@ class Tracking {
 			}
 
 			try {
-				if ( ! empty( $entry['remote_addr'] ) ) {
-					$_SERVER['REMOTE_ADDR'] = (string) $entry['remote_addr'];
-				}
-				if ( ! empty( $entry['headers'] ) && is_array( $entry['headers'] ) ) {
-					foreach ( $entry['headers'] as $header_name => $header_value ) {
-						$_SERVER[ (string) $header_name ] = (string) $header_value;
-					}
-				}
+				$this->apply_buffered_request( $entry );
 
 				$hit_time  = (int) ( $entry['time'] ?? 0 );
 				$sanitized = $this->sanitize_hit( $payload, $hit_time, false );
 				if ( is_array( $sanitized ) ) {
-					$valid_hits[] = $sanitized;
+					$valid_hits[]     = $sanitized;
+					$valid_requests[] = $entry;
 				}
 			} catch ( \Throwable $e ) {
 				// Malformed hit entry in buffer; drop it and continue with remaining entries.
@@ -545,8 +585,11 @@ class Tracking {
 		$merged_hits    = [];
 		$active_creates = [];
 		$active_updates = [];
+		// The request a merged hit is resolved with: that of its create hit, or
+		// of the first update when the batch holds no create hit for it.
+		$merged_requests = [];
 
-		foreach ( $valid_hits as $hit ) {
+		foreach ( $valid_hits as $valid_index => $hit ) {
 			$is_update_hit = 0 === (int) ( $hit['browser_id'] ?? 0 )
 				&& 0 === (int) ( $hit['browser_version_id'] ?? 0 )
 				&& 0 === (int) ( $hit['platform_id'] ?? 0 )
@@ -566,58 +609,22 @@ class Tracking {
 				$hit['is_create']            = true;
 				$hit['external_link_urls']   = ! empty( $hit['external_link_url'] ) ? [ $hit['external_link_url'] ] : [];
 				$merged_hits[ $idx ]         = $hit;
+				$merged_requests[ $idx ]     = $valid_requests[ $valid_index ];
 				$active_creates[ $pair_key ] = $idx;
 				unset( $active_updates[ $pair_key ] );
 			} elseif ( isset( $active_creates[ $pair_key ] ) ) {
 				// Merge update into the active create hit in this batch.
-				$target_idx                                  = $active_creates[ $pair_key ];
-				$merged_hits[ $target_idx ]['time_on_page'] += (int) ( $hit['time_on_page'] ?? 0 );
-				$merged_hits[ $target_idx ]['max_scroll']    = max( (int) ( $merged_hits[ $target_idx ]['max_scroll'] ?? 0 ), (int) ( $hit['max_scroll'] ?? 0 ) );
-				if ( ! empty( $hit['dwell_zones'] ) ) {
-					$merged_hits[ $target_idx ]['dwell_zones'] = $hit['dwell_zones'];
-				}
-				if ( ! empty( $hit['page_weight_bytes'] ) ) {
-					$merged_hits[ $target_idx ]['page_weight_bytes'] = (int) $hit['page_weight_bytes'];
-				}
-				if ( ! empty( $hit['completed_goals'] ) ) {
-					$merged_hits[ $target_idx ]['completed_goals'] = array_values(
-						array_unique( array_merge( $merged_hits[ $target_idx ]['completed_goals'] ?? [], $hit['completed_goals'] ) )
-					);
-				}
-				if ( ! empty( $hit['external_link_url'] ) ) {
-					$merged_hits[ $target_idx ]['external_link_urls'][] = $hit['external_link_url'];
-				}
-				if ( ! empty( $hit['events'] ) ) {
-					$merged_hits[ $target_idx ]['events'] = array_merge( $merged_hits[ $target_idx ]['events'] ?? [], $hit['events'] );
-				}
+				$this->merge_update_hit( $merged_hits[ $active_creates[ $pair_key ] ], $hit );
 			} elseif ( isset( $active_updates[ $pair_key ] ) ) {
 				// Merge update into prior standalone update hit in this batch.
-				$target_idx                                  = $active_updates[ $pair_key ];
-				$merged_hits[ $target_idx ]['time_on_page'] += (int) ( $hit['time_on_page'] ?? 0 );
-				$merged_hits[ $target_idx ]['max_scroll']    = max( (int) ( $merged_hits[ $target_idx ]['max_scroll'] ?? 0 ), (int) ( $hit['max_scroll'] ?? 0 ) );
-				if ( ! empty( $hit['dwell_zones'] ) ) {
-					$merged_hits[ $target_idx ]['dwell_zones'] = $hit['dwell_zones'];
-				}
-				if ( ! empty( $hit['page_weight_bytes'] ) ) {
-					$merged_hits[ $target_idx ]['page_weight_bytes'] = (int) $hit['page_weight_bytes'];
-				}
-				if ( ! empty( $hit['completed_goals'] ) ) {
-					$merged_hits[ $target_idx ]['completed_goals'] = array_values(
-						array_unique( array_merge( $merged_hits[ $target_idx ]['completed_goals'] ?? [], $hit['completed_goals'] ) )
-					);
-				}
-				if ( ! empty( $hit['external_link_url'] ) ) {
-					$merged_hits[ $target_idx ]['external_link_urls'][] = $hit['external_link_url'];
-				}
-				if ( ! empty( $hit['events'] ) ) {
-					$merged_hits[ $target_idx ]['events'] = array_merge( $merged_hits[ $target_idx ]['events'] ?? [], $hit['events'] );
-				}
+				$this->merge_update_hit( $merged_hits[ $active_updates[ $pair_key ] ], $hit );
 			} else {
 				// Standalone update hit without prior create in this batch.
 				$idx                         = count( $merged_hits );
 				$hit['is_create']            = false;
 				$hit['external_link_urls']   = ! empty( $hit['external_link_url'] ) ? [ $hit['external_link_url'] ] : [];
 				$merged_hits[ $idx ]         = $hit;
+				$merged_requests[ $idx ]     = $valid_requests[ $valid_index ];
 				$active_updates[ $pair_key ] = $idx;
 			}
 		}
@@ -704,7 +711,7 @@ class Tracking {
 		$pending_new_sessions    = [];
 		$pending_session_updates = [];
 
-		foreach ( $merged_hits as $m_hit ) {
+		foreach ( $merged_hits as $merged_index => $m_hit ) {
 			$identity  = (string) ( $m_hit['fingerprint'] ?: $m_hit['uid'] );
 			$uid_id    = $this->resolve_uid_id( $identity );
 			$hit_time  = (int) ( $m_hit['hit_time'] ?? time() );
@@ -744,8 +751,15 @@ class Tracking {
 				}
 			}
 
-			// Resolve hit context using shared resolve_hit().
-			$resolved = $this->resolve_hit( $m_hit, $previous_hit, $hit_type );
+			// Resolve hit context using shared resolve_hit(), with the visitor's own
+			// request: the location of a new session comes from its address and CDN
+			// headers, not from the cron or WP-CLI request that ingests the buffer.
+			try {
+				$this->apply_buffered_request( $merged_requests[ $merged_index ] );
+				$resolved = $this->resolve_hit( $m_hit, $previous_hit, $hit_type, false );
+			} finally {
+				$_SERVER = $backup_server;
+			}
 			if ( is_string( $resolved ) ) {
 				continue;
 			}
@@ -883,6 +897,75 @@ class Tracking {
 		}
 
 		return count( $create_stats ) + $updated_count;
+	}
+
+	/**
+	 * Put the address and headers a buffered hit arrived with into $_SERVER.
+	 *
+	 * The address and every header the buffer stores are first removed, so a
+	 * value the visitor's request did not have can never come from the cron or
+	 * WP-CLI request that ingests the buffer. Only the stored headers are applied,
+	 * and only string values, as buffer-endpoint.php writes them.
+	 *
+	 * Side effect: overwrites REMOTE_ADDR and the stored headers in $_SERVER;
+	 * the caller restores the original $_SERVER afterwards.
+	 *
+	 * @param array<string, mixed> $entry Raw buffered hit record with remote_addr and headers.
+	 */
+	private function apply_buffered_request( array $entry ): void {
+		// A country header a site adds through the filter is not stored by the
+		// buffer, so it is removed too rather than taken from the ingesting request.
+		$extra_country_headers = (array) apply_filters( 'burst_cdn_country_headers', [] );
+		unset( $_SERVER['REMOTE_ADDR'] );
+		foreach ( array_merge( BURST_BUFFER_REQUEST_HEADERS, $extra_country_headers ) as $header_name ) {
+			if ( is_string( $header_name ) ) {
+				unset( $_SERVER[ $header_name ] );
+			}
+		}
+
+		if ( isset( $entry['remote_addr'] ) && is_string( $entry['remote_addr'] ) && '' !== $entry['remote_addr'] ) {
+			$_SERVER['REMOTE_ADDR'] = $entry['remote_addr'];
+		}
+		$headers = isset( $entry['headers'] ) && is_array( $entry['headers'] ) ? $entry['headers'] : [];
+		foreach ( BURST_BUFFER_REQUEST_HEADERS as $header_name ) {
+			if ( isset( $headers[ $header_name ] ) && is_string( $headers[ $header_name ] ) ) {
+				$_SERVER[ $header_name ] = $headers[ $header_name ];
+			}
+		}
+	}
+
+	/**
+	 * Merge an update hit's accumulated metrics into an earlier batch entry.
+	 *
+	 * @param array<string, mixed> $target Existing create or update hit entry to mutate.
+	 * @param array<string, mixed> $hit    Incoming update hit payload.
+	 */
+	private function merge_update_hit( array &$target, array $hit ): void {
+		$target['time_on_page'] = (int) ( $target['time_on_page'] ?? 0 ) + (int) ( $hit['time_on_page'] ?? 0 );
+		$target['max_scroll']   = max( (int) ( $target['max_scroll'] ?? 0 ), (int) ( $hit['max_scroll'] ?? 0 ) );
+		if ( ! empty( $hit['dwell_zones'] ) ) {
+			$target['dwell_zones'] = $hit['dwell_zones'];
+		}
+		if ( ! empty( $hit['page_weight_bytes'] ) ) {
+			$target['page_weight_bytes'] = (int) $hit['page_weight_bytes'];
+		}
+		if ( ! empty( $hit['page_load_ms'] ) ) {
+			$target['page_load_ms'] = (int) $hit['page_load_ms'];
+		}
+		if ( ! empty( $hit['page_ttfb_ms'] ) ) {
+			$target['page_ttfb_ms'] = (int) $hit['page_ttfb_ms'];
+		}
+		if ( ! empty( $hit['completed_goals'] ) ) {
+			$target['completed_goals'] = array_values(
+				array_unique( array_merge( $target['completed_goals'] ?? [], $hit['completed_goals'] ) )
+			);
+		}
+		if ( ! empty( $hit['external_link_url'] ) ) {
+			$target['external_link_urls'][] = $hit['external_link_url'];
+		}
+		if ( ! empty( $hit['events'] ) ) {
+			$target['events'] = array_merge( $target['events'] ?? [], $hit['events'] );
+		}
 	}
 
 	/**
@@ -1556,10 +1639,147 @@ class Tracking {
 	}
 
 	/**
+	 * Detect if a User-Agent belongs to a known bot, scraper, or automated tool.
+	 *
+	 * Real visitors using modern browsers always provide a non-empty User-Agent
+	 * header during sendBeacon or fetch requests.
+	 *
+	 * @param string $ua User-Agent string.
+	 * @return bool True if the User-Agent is empty or matches known bot patterns.
+	 */
+	public function is_bot_user_agent( string $ua ): bool {
+		return burst_is_bot_user_agent( $ua );
+	}
+
+	/**
+	 * Normalize a hostname by converting to lowercase and stripping a leading 'www.'.
+	 *
+	 * @param string $host Hostname to normalize.
+	 * @return string Normalized hostname.
+	 */
+	public function normalize_host( string $host ): string {
+		return (string) preg_replace( '/^www\./i', '', strtolower( trim( $host ) ) );
+	}
+
+	/**
+	 * Get the list of allowed tracking hostnames.
+	 *
+	 * Filterable via `burst_allowed_tracking_hosts`.
+	 *
+	 * @return string[] Array of normalized hostnames.
+	 */
+	public function get_allowed_hosts(): array {
+		$allowed = [];
+
+		// Resolve site home and site URL (home_url/site_url live in link-template.php,
+		// which is not loaded under SHORTINIT on the beacon path; fall back to get_option).
+		$home_url_raw = function_exists( 'home_url' ) ? home_url() : (string) ( get_option( 'home' ) ?: get_option( 'siteurl' ) );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
+		$site_host = parse_url( $home_url_raw, PHP_URL_HOST );
+		if ( is_string( $site_host ) && '' !== $site_host ) {
+			$allowed[] = $this->normalize_host( $site_host );
+		}
+
+		$site_url_raw = function_exists( 'site_url' ) ? site_url() : (string) get_option( 'siteurl' );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
+		$wp_site_host = parse_url( $site_url_raw, PHP_URL_HOST );
+		if ( is_string( $wp_site_host ) && '' !== $wp_site_host ) {
+			$allowed[] = $this->normalize_host( $wp_site_host );
+		}
+
+		if ( defined( 'BURST_HEADLESS_DOMAIN' ) ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
+			$headless_host = parse_url( BURST_HEADLESS_DOMAIN, PHP_URL_HOST ) ?: BURST_HEADLESS_DOMAIN;
+			if ( is_string( $headless_host ) && '' !== trim( $headless_host ) ) {
+				$allowed[] = $this->normalize_host( $headless_host );
+			}
+		}
+
+		if ( defined( 'BURST_ALLOWED_ORIGINS' ) ) {
+			$origins = explode( ',', BURST_ALLOWED_ORIGINS );
+			foreach ( $origins as $origin ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
+				$parsed = parse_url( trim( $origin ), PHP_URL_HOST ) ?: trim( $origin );
+				if ( is_string( $parsed ) && '' !== trim( $parsed ) ) {
+					$allowed[] = $this->normalize_host( $parsed );
+				}
+			}
+		}
+
+		/**
+		 * Filter the allowed hostnames for hit tracking.
+		 *
+		 * @param string[] $allowed Array of normalized hostnames.
+		 */
+		$filtered_hosts = (array) apply_filters( 'burst_allowed_tracking_hosts', $allowed );
+		$allowed_hosts  = [];
+		foreach ( $filtered_hosts as $host ) {
+			if ( is_string( $host ) && '' !== trim( $host ) ) {
+				$allowed_hosts[] = $this->normalize_host( $host );
+			}
+		}
+
+		return array_values( array_unique( $allowed_hosts ) );
+	}
+
+	/**
+	 * Check whether the given hostname is allowed for hit tracking.
+	 *
+	 * Prevents "ghost spam" where external attackers POST URLs pointing to third-party
+	 * domains, creating unwanted page rows on the site owner's dashboard.
+	 *
+	 * @param string $hit_host Hostname from the hit payload URL.
+	 * @return bool True if the host is allowed.
+	 */
+	public function is_allowed_tracking_host( string $hit_host ): bool {
+		$norm_hit = $this->normalize_host( $hit_host );
+		if ( '' === $norm_hit ) {
+			return false;
+		}
+
+		if ( in_array( $norm_hit, $this->get_allowed_hosts(), true ) ) {
+			return true;
+		}
+
+		// Allow common translation proxies and web archives (e.g. Google Translate).
+		$ignored_hosts = [
+			'translate.goog',
+			'translate.googleusercontent.com',
+			'webcache.googleusercontent.com',
+			'translatetheweb.com',
+			'microsofttranslator.com',
+			'translated.turbopages.org',
+			'web.archive.org',
+		];
+		foreach ( $ignored_hosts as $ignored ) {
+			if ( $norm_hit === $ignored || str_ends_with( $norm_hit, '.' . $ignored ) ) {
+				return true;
+			}
+		}
+
+		// In a multisite network tracking network-wide, allow all network subsite domains.
+		if ( is_multisite() && (bool) get_site_option( 'burst_track_network_wide' ) ) {
+			$matching_sites = get_sites(
+				[
+					'domain__in' => [ $norm_hit, 'www.' . $norm_hit ],
+					'number'     => 1,
+					'fields'     => 'ids',
+				]
+			);
+			if ( ! empty( $matching_sites ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Prepare and sanitize raw tracking data from the client for storage.
 	 *
-	 * @param array<string, mixed> $data Raw tracking data input.
-	 * @param bool                 $resolve_lookup_ids Whether to eagerly resolve lookup table IDs.
+	 * @param array<string, mixed>       $data Raw tracking data input.
+	 * @param bool                       $resolve_lookup_ids Whether to eagerly resolve lookup table IDs.
+	 * @param array<string, string>|null $destructured_url Pre-parsed URL components from sanitize_hit(), if available.
 	 * @return array{
 	 *     completed_goals: array<int>,
 	 *     parameters: string,
@@ -1582,7 +1802,7 @@ class Tracking {
 	 *     should_load_ecommerce?: bool
 	 * }
 	 */
-	public function prepare_tracking_data( array $data, bool $resolve_lookup_ids = true ): array {
+	public function prepare_tracking_data( array $data, bool $resolve_lookup_ids = true, ?array $destructured_url = null ): array {
 		$parser          = new UserAgentParser();
 		$user_agent_data = isset( $data['user_agent'] ) ? $parser->get_user_agent_data( $data['user_agent'] ) : [
 			'browser'         => '',
@@ -1606,6 +1826,8 @@ class Tracking {
 			'page_type'             => null,
 			'should_load_ecommerce' => false,
 			'page_weight_bytes'     => 0,
+			'page_load_ms'          => 0,
+			'page_ttfb_ms'          => 0,
 		];
 		$data     = wp_parse_args( $data, $defaults );
 
@@ -1617,15 +1839,17 @@ class Tracking {
 
 		// update array.
 		$sanitized_data                    = [];
-		$destructured_url                  = $this->sanitize_url( $data['url'] );
+		$destructured_url                  = is_array( $destructured_url ) ? $destructured_url : $this->sanitize_url( $data['url'] );
 		$completed_goals                   = ( $this->is_feature_enabled( 'goals' ) && is_array( $data['completed_goals'] ?? null ) ) ? $data['completed_goals'] : [];
 		$sanitized_data['completed_goals'] = $this->sanitize_completed_goal_ids( $completed_goals );
 		// required.
 		$sanitized_data['parameters'] = $destructured_url['parameters'];
-		// The fragment column is varchar(255); cap it so a strict sql_mode never rejects the whole hit.
-		$sanitized_data['fragment'] = substr( $destructured_url['fragment'], 0, 255 );
+		// Cap each value to its column (fragment varchar(255), page_url and
+		// page_type varchar(191)): an over-long value makes $wpdb->insert()
+		// refuse the whole hit.
+		$sanitized_data['fragment'] = self::fit_to_column( $destructured_url['fragment'], 255 );
 		// required.
-		$sanitized_data['page_url'] = $destructured_url['path'];
+		$sanitized_data['page_url'] = self::fit_to_column( $destructured_url['path'], 191 );
 		$sanitized_data['host']     = $destructured_url['scheme'] . '://' . $destructured_url['host'];
 		// required.
 		$sanitized_data['uid']                = $this->sanitize_uid( $data['uid'] );
@@ -1643,7 +1867,7 @@ class Tracking {
 		$sanitized_data['time_on_page']       = $this->sanitize_time_on_page( $data['time_on_page'] );
 		$sanitized_data['bounce']             = 1;
 		$sanitized_data['page_id']            = (int) $data['page_id'];
-		$sanitized_data['page_type']          = $this->sanitize_page_identifier( $data['page_type'] );
+		$sanitized_data['page_type']          = self::fit_to_column( $this->sanitize_page_identifier( $data['page_type'] ), 191 );
 		if ( ! $this->is_feature_enabled( 'scroll_depth' ) ) {
 			$sanitized_data['max_scroll']  = 0;
 			$sanitized_data['dwell_zones'] = '';
@@ -1652,8 +1876,15 @@ class Tracking {
 			$sanitized_data['dwell_zones'] = $this->sanitize_dwell_zones( $data['dwell_zones'] ?? '' );
 		}
 		$sanitized_data['should_load_ecommerce'] = filter_var( $data['should_load_ecommerce'], FILTER_VALIDATE_BOOLEAN );
-		$sanitized_data['search_term']           = isset( $data['search_term'] ) ? sanitize_text_field( wp_unslash( (string) $data['search_term'] ) ) : '';
-		$sanitized_data['page_weight_bytes']     = (int) $data['page_weight_bytes'];
+
+		// Length cap only, no spam check: the term is not stored from here. It only links a search
+		// the page request already recorded, and that request ran the spam check.
+		$search_term = isset( $data['search_term'] ) ? sanitize_text_field( wp_unslash( (string) $data['search_term'] ) ) : '';
+
+		$sanitized_data['search_term']       = mb_substr( $search_term, 0, 150, 'UTF-8' );
+		$sanitized_data['page_weight_bytes'] = (int) $data['page_weight_bytes'];
+		$sanitized_data['page_load_ms']      = is_numeric( $data['page_load_ms'] ) ? (int) $data['page_load_ms'] : 0;
+		$sanitized_data['page_ttfb_ms']      = is_numeric( $data['page_ttfb_ms'] ) ? (int) $data['page_ttfb_ms'] : 0;
 		// Opt-in: a cached page or a hand-crafted beacon can still send events after the site turned them off.
 		$raw_events               = $this->get_option_bool( 'enable_custom_events' ) && is_array( $data['events'] ?? null ) ? $data['events'] : [];
 		$sanitized_data['events'] = empty( $raw_events ) ? [] : $this->events()->sanitize_events( $raw_events );
@@ -1679,6 +1910,36 @@ class Tracking {
 		$ua   = isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
 		$salt = $this->get_rotating_salt();
 		return hash( 'sha256', $ip . $ua . $salt );
+	}
+
+	/**
+	 * Get the private mode uid of the current request, if the tracker has
+	 * recorded a hit for it.
+	 *
+	 * Private mode stores nothing in the browser, so carts, orders, hook goals
+	 * and server-side events derive the visitor's uid the way the tracker
+	 * does: from the IP address, user agent and daily salt. Only a uid that is
+	 * already in the dictionary is returned, so a request from a visitor the
+	 * tracker never saw (a crawler following an add-to-cart link) creates no
+	 * cart and no dictionary row, as without a burst_uid cookie in cookie mode.
+	 * Before the 3.7.0 table init there is no dictionary to check, so nothing
+	 * is returned and these events stay unrecorded, as before.
+	 *
+	 * Callers check that the privacy level is private_mode; this method does
+	 * not check it again.
+	 *
+	 * Side effect: get_rotating_salt() writes the new day's salt when this is
+	 * the first request of the day to need it.
+	 *
+	 * @return string The uid, or an empty string when it is not tracked.
+	 */
+	public function get_tracked_private_uid(): string {
+		if ( ! $this->tracking_schema_current() ) {
+			return '';
+		}
+
+		$uid = $this->get_private_uid();
+		return $this->find_uid_id( $uid ) > 0 ? $uid : '';
 	}
 
 	/**
@@ -2037,9 +2298,10 @@ class Tracking {
 					'track_gtag_custom_parameters' => 0,
 					'track_downloads'              => 0,
 					'page_weight_sample_rate'      => $this->is_feature_enabled( 'co2' ) ? Page_Weight_Store::get_sample_rate() : 0,
-					'cookie_retention_days'        => apply_filters( 'burst_cookie_retention_days', 30 ),
+					'cookie_retention_days'        => self::get_cookie_retention_days(),
 					'page_id'                      => is_singular() ? (int) get_queried_object_id() : 0,
 					'consent_api_active'           => \Burst\Admin\Tasks::is_wp_consent_api_active() ? 1 : 0,
+					'consent_category'             => $this->get_consent_category(),
 					'debug'                        => defined( 'BURST_DEBUG' ) && \BURST_DEBUG ? 1 : 0,
 				],
 				'goals'    => [
@@ -2056,6 +2318,18 @@ class Tracking {
 				],
 			]
 		);
+	}
+
+	/**
+	 * Get the number of days the burst_uid cookie is kept.
+	 *
+	 * The tracker sets the cookie with this lifetime and the suggested privacy
+	 * policy text names it, so both read it here.
+	 *
+	 * @return int Lifetime in days, filterable through burst_cookie_retention_days.
+	 */
+	public static function get_cookie_retention_days(): int {
+		return (int) apply_filters( 'burst_cookie_retention_days', 30 );
 	}
 
 	/**
@@ -2286,6 +2560,7 @@ class Tracking {
 	 * @param string $page_url    Optional. Specific page URL to narrow down the result.
 	 * @param string $fragment    Optional. URL fragment of the hit; when given the row must carry the same fragment.
 	 * @param int    $reference_time Optional. Server timestamp of the hit the 30-minute window is measured from; 0 means now.
+	 * @param bool   $exclude_later_hits Optional. Leave out hits after $reference_time, for a lookup of a past moment such as checkout.
 	 * @return array{
 	 *     ID?: int,
 	 *     session_id?: int,
@@ -2307,7 +2582,7 @@ class Tracking {
 	 *     source_category?: string|null
 	 * } Associative array of the last user statistic, or empty array if none found.
 	 */
-	public function get_last_user_statistic( string $uid, string $page_url = '', string $fragment = '', int $reference_time = 0 ): array {
+	public function get_last_user_statistic( string $uid, string $page_url = '', string $fragment = '', int $reference_time = 0, bool $exclude_later_hits = false ): array {
 		if ( strlen( $uid ) === 0 ) {
 			return [];
 		}
@@ -2326,6 +2601,10 @@ class Tracking {
 
 		$ref_time = $reference_time > 0 ? $reference_time : time();
 		$where   .= $wpdb->prepare( ' AND s.time > %d', $ref_time - ( 30 * MINUTE_IN_SECONDS ) );
+		// An order looked up at checkout time must not match a later visit of the same visitor.
+		if ( $exclude_later_hits && $reference_time > 0 ) {
+			$where .= $wpdb->prepare( ' AND s.time <= %d', $ref_time );
+		}
 
 		// Once the 3.7.0 table init has run, rows are matched on the permanent
 		// uid_id column — translate the browser-supplied uid string first.
@@ -2569,7 +2848,7 @@ class Tracking {
 	/**
 	 * Remove null, empty, and specific values from an array.
 	 *
-	 * Skips removal for the 'parameters' key. Also unsets 'completed_goals' and 'page_weight_bytes'.
+	 * Skips removal for the 'parameters' key. Also unsets 'completed_goals', 'page_weight_bytes', 'page_load_ms', and 'page_ttfb_ms'.
 	 *
 	 * @param array<string, mixed> $data Input associative array of values.
 	 * @return array<string, mixed> Filtered associative array.
@@ -2593,7 +2872,7 @@ class Tracking {
 			}
 		}
 
-		unset( $data['completed_goals'], $data['page_weight_bytes'] );
+		unset( $data['completed_goals'], $data['page_weight_bytes'], $data['page_load_ms'], $data['page_ttfb_ms'] );
 		return $data;
 	}
 
@@ -2631,6 +2910,23 @@ class Tracking {
 	}
 
 	/**
+	 * The uploads directory for file sessions when PHP's own save path is unusable.
+	 *
+	 * Also written to the high-traffic buffer config, so buffer-endpoint.php
+	 * falls back to the same directory.
+	 *
+	 * @return string Absolute directory path.
+	 */
+	public static function session_fallback_path(): string {
+		// The beacon endpoint loads WordPress with SHORTINIT, without these constants.
+		require_once ABSPATH . WPINC . '/default-constants.php';
+		wp_plugin_directory_constants();
+		wp_cookie_constants();
+
+		return wp_upload_dir()['basedir'] . '/burst-sessions';
+	}
+
+	/**
 	 * Safely start a PHP session with error handling.
 	 *
 	 * @return bool True if session started successfully, false otherwise.
@@ -2640,45 +2936,13 @@ class Tracking {
 			return true;
 		}
 
-		// Check if session save path exists and is writable.
-		$save_path = session_save_path();
-		$is_valid  = false;
-
-		// Non-file session handlers (redis, memcached, database, custom) don't
-		// use a filesystem path, so the directory checks below don't apply and
-		// the uploads fallback would break a working setup. Detect those either
-		// by the save handler or by a URL-style save path such as "redis://" or
-		// "tcp://host:port" and leave the configured session storage untouched.
-		$is_file_handler = 'files' === ini_get( 'session.save_handler' );
-		$is_url_path     = is_string( $save_path ) && preg_match( '~^[a-z][a-z0-9+.-]*://~i', $save_path );
-
-		if ( ! $is_file_handler || $is_url_path ) {
-			$is_valid = true;
-		} elseif ( ! empty( $save_path ) ) {
-			// Silence open_basedir warnings: outside the allowed paths these
-			// return false, which correctly triggers the uploads fallback below.
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- Suppressing potential open_basedir warnings for edge cases.
-			$is_valid = @is_dir( $save_path ) && @is_writable( $save_path );
-		}
-
-		if ( ! $is_valid ) {
-			// Load WordPress default constants manually.
-			require_once ABSPATH . WPINC . '/default-constants.php';
-			wp_plugin_directory_constants();
-			wp_cookie_constants();
-
-			// Try to use WordPress uploads directory as fallback.
-			$upload_dir          = wp_upload_dir();
-			$custom_session_path = $upload_dir['basedir'] . '/burst-sessions';
-
-			if ( ! file_exists( $custom_session_path ) ) {
-				wp_mkdir_p( $custom_session_path );
-			}
-
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
-			if ( is_dir( $custom_session_path ) && is_writable( $custom_session_path ) ) {
-				session_save_path( $custom_session_path );
-			}
+		// Shared with buffer-endpoint.php, so both use the same session storage.
+		require_once dirname( __DIR__, 2 ) . '/session-path.php';
+		if ( ! burst_session_save_path_is_usable() ) {
+			$fallback_path = self::session_fallback_path();
+			// Created with the directory permissions WordPress uses for uploads.
+			wp_mkdir_p( $fallback_path );
+			burst_use_session_fallback_path( $fallback_path );
 		}
 
         // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Suppressing session warnings as we handle errors gracefully.

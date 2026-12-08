@@ -14,28 +14,31 @@ class Review {
 	private int $visitors     = 0;
 	private int $min_visitors = 20;
 	/**
-	 * Constructor
+	 * Register the review notice, its script and its dismiss handlers.
+	 *
+	 * The notice and its dismissal apply to the whole site, so only users who
+	 * manage Burst see it and can dismiss or snooze it. Runs on init, so the
+	 * current user is known.
 	 */
 	public function init(): void {
-		if ( $this->show_review_notice() ) {
-			add_action( 'admin_notices', [ $this, 'review_notice_html' ] );
-			add_action( 'admin_print_footer_scripts', [ $this, 'insert_dismiss_review' ] );
-			add_action( 'wp_ajax_dismiss_review_notice', [ $this, 'dismiss_review_notice_callback' ] );
-			add_action( 'admin_init', [ $this, 'process_get_review_dismiss' ] );
+		if ( ! $this->user_can_manage() || ! $this->show_review_notice() ) {
+			return;
 		}
+
+		add_action( 'admin_notices', [ $this, 'review_notice_html' ] );
+		add_action( 'admin_print_footer_scripts', [ $this, 'insert_dismiss_review' ] );
+		add_action( 'wp_ajax_dismiss_review_notice', [ $this, 'dismiss_review_notice_callback' ] );
+		add_action( 'admin_init', [ $this, 'process_get_review_dismiss' ] );
 	}
 
 	/**
 	 * Check if the conditions apply, and show the review notice
 	 */
 	public function show_review_notice(): bool {
-		if ( defined( 'BURST_PRO' ) && ! self::is_test() ) {
+		if ( $this->is_pro() && ! self::is_test() ) {
 			return false;
 		}
 
-		// uncomment for testing.
-		// Admin_Options::update( \Burst\Admin\DomainTypes\Admin_Option_Category::CORE, 'review_notice_shown', false );.
-		// update_option( 'burst_activation_time', strtotime( "-5 weeks" ) );.
 		// show review notice, but only on single site installs.
 		if ( is_multisite() ) {
 			return false;
@@ -51,7 +54,11 @@ class Review {
 			return false;
 		}
 
-		$activation_time = get_option( 'burst_activation_time' );
+		// "Maybe later" restarts the waiting period from the moment it was clicked.
+		$activation_time = max(
+			(int) get_option( 'burst_activation_time' ),
+			(int) Admin_Options::get( Admin_Option_Category::CORE, 'review_notice_snoozed_at', 0 )
+		);
 		$four_weeks_ago  = strtotime( '-4 weeks' );
 		$five_weeks_ago  = strtotime( '-5 weeks' );
 		// between 4 and 6 weeks ago, check if we reached 200 visitors. If so show the notice. If longer than 6 weeks, always show the notice.
@@ -247,20 +254,26 @@ class Review {
 	/**
 	 * Process the ajax dismissal of the review message.
 	 *
+	 * "dismiss" hides the notice for good, "later" snoozes it. The snooze has
+	 * its own key: burst_activation_time is read as the install date elsewhere
+	 * (the "All time" pageviews, milestones, data sharing, imports), so it must
+	 * not move. Both change the notice for every user, so they need the manage
+	 * capability as well as the nonce.
+	 *
 	 * @since  2.1
 	 * @access public
 	 */
 	public function dismiss_review_notice_callback(): void {
 		$type  = isset( $_POST['type'] ) ? sanitize_title( wp_unslash( $_POST['type'] ) ) : false;
 		$token = isset( $_POST['token'] ) ? sanitize_title( wp_unslash( $_POST['token'] ) ) : false;
-		if ( ! wp_verify_nonce( $token, 'burst_dismiss_review' ) ) {
+		if ( ! $this->user_can_manage() || ! wp_verify_nonce( $token, 'burst_dismiss_review' ) ) {
 			wp_die();
 		}
 		if ( $type === 'dismiss' ) {
 			Admin_Options::update( Admin_Option_Category::CORE, 'review_notice_shown', true );
 		}
 		if ( $type === 'later' ) {
-			update_option( 'burst_activation_time', time(), false );
+			Admin_Options::update( Admin_Option_Category::CORE, 'review_notice_snoozed_at', time() );
 		}
 
 		// this is required to terminate immediately and return a proper response.

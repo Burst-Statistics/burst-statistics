@@ -127,7 +127,9 @@ const EXCLUDED_FIELDS = [
 
 			// First, reset all fields to their defaults (excluding protected fields).
 			settings.forEach( ( settingField ) => {
-				if ( EXCLUDED_FIELDS.includes( settingField.id ) ) {
+
+				// The server refuses a change to a locked field.
+				if ( EXCLUDED_FIELDS.includes( settingField.id ) || settingField.locked ) {
 					return;
 				}
 
@@ -136,7 +138,7 @@ const EXCLUDED_FIELDS = [
 			});
 
 			// Then, apply imported settings (only for fields that exist in our configuration).
-			const validFieldIds = settings.map( ( s ) => s.id );
+			const validFieldIds = settings.filter( ( s ) => ! s.locked ).map( ( s ) => s.id );
 			Object.entries( importedSettings ).forEach( ([ fieldId, value ]) => {
 				if ( EXCLUDED_FIELDS.includes( fieldId ) ) {
 					return;

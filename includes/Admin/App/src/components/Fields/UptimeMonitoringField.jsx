@@ -12,6 +12,7 @@ import UptimeTestEmail from './UptimeTestEmail';
 import { getUptimeStatusView } from './getUptimeStatusView';
 import { hasPendingEmail } from './hasPendingEmail';
 import { ALERT_PANEL_CLASS } from '@/components/Common/alertPanelClass';
+import { isValidEmail } from '@/utils/emailList';
 
 // A confirmation happens from a link in an email, so poll while an address waits for it.
 const PENDING_POLL_MS = 15000;
@@ -30,11 +31,6 @@ const getStatusPollInterval = ( status ) => {
 		return PENDING_POLL_MS;
 	}
 	return 'down' === status?.status ? DOWN_POLL_MS : false;
-};
-
-const isValidEmail = ( email ) => {
-	const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-	return re.test( email );
 };
 
 // fallow-ignore-next-line complexity
@@ -242,6 +238,9 @@ const UptimeMonitoringField = memo( ({ field, fieldState, control, setting, disa
 		} catch ( err ) {
 			setTestNote( err?.message || __( 'Could not send test email.', 'burst-statistics' ) );
 			setTestNoteType( 'error' );
+
+			// A refused test can mean an address was unsubscribed; the server refreshed its status, so show it.
+			queryClient.invalidateQueries({ queryKey: [ 'burst_uptime_status' ] });
 		} finally {
 			setIsSendingTest( false );
 		}

@@ -27,7 +27,8 @@ export interface ContentRecommendationIdea {
 
 export interface AiAvailability {
 	enabled: boolean;
-	ai_plugin_active: boolean;
+	ai_client_loaded: boolean;
+	ai_provider_active: boolean;
 	has_configured_provider: boolean;
 	has_approved_connectors: boolean;
 	missing_approvals: string[];

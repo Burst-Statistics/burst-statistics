@@ -325,6 +325,8 @@ trait Helper {
 	/**
 	 * Recursively delete a directory and all of its contents including dotfiles and subdirectories.
 	 *
+	 * Symlinks inside it are removed as links, never followed, so a link cannot reach outside the directory.
+	 *
 	 * @param string $dir Absolute directory path.
 	 */
 	public function delete_directory( string $dir ): void {
@@ -643,18 +645,66 @@ trait Helper {
 	}
 
 	/**
-	 * Get the burst uid from cookie or session.
+	 * Get the WP Consent API category that tracking depends on.
+	 *
+	 * Statistics by default. Whether a cookieless setup may count on
+	 * statistics-anonymous instead is a legal call for the site owner, so it is
+	 * a filter and not a setting. A value that is not a WP Consent API category
+	 * falls back to statistics, so a typo in a snippet cannot stop tracking for
+	 * every visitor.
+	 *
+	 * @return string The consent category.
+	 */
+	public function get_consent_category(): string {
+		/**
+		 * Filters the WP Consent API category Burst asks consent for.
+		 *
+		 * @param string $category      The category, statistics by default.
+		 * @param string $privacy_level The privacy level setting: cookie, fingerprint or private_mode.
+		 */
+		$category = apply_filters( 'burst_consent_category', 'statistics', $this->get_option( 'privacy_level', 'cookie' ) );
+
+		return is_string( $category ) && in_array( $category, $this->get_consent_api_categories(), true ) ? $category : 'statistics';
+	}
+
+	/**
+	 * Get the categories the WP Consent API knows.
+	 *
+	 * The plugin's own list when it is loaded, so a category a site adds through
+	 * its wp_consent_categories filter is accepted. Not its
+	 * wp_validate_consent_category(): that one falls back to functional, which
+	 * would turn a typo into consent on the server.
+	 *
+	 * @return string[] The consent categories.
+	 */
+	private function get_consent_api_categories(): array {
+		if ( class_exists( 'WP_Consent_API' ) && isset( \WP_Consent_API::$config ) && is_callable( [ \WP_Consent_API::$config, 'consent_categories' ] ) ) {
+			return (array) \WP_Consent_API::$config->consent_categories();
+		}
+
+		return [ 'functional', 'preferences', 'statistics', 'statistics-anonymous', 'marketing' ];
+	}
+
+	/**
+	 * Get the burst uid from cookie or session, or in private mode from the
+	 * request itself.
 	 *
 	 * @return string The burst uid.
 	 */
 	public function get_burst_uid(): string {
 		$consent_api_decides = function_exists( 'wp_get_consent_type' ) && (bool) wp_get_consent_type();
-		if ( $consent_api_decides && function_exists( 'wp_has_consent' ) && ! wp_has_consent( 'statistics' ) ) {
+		if ( $consent_api_decides && function_exists( 'wp_has_consent' ) && ! wp_has_consent( $this->get_consent_category() ) ) {
 			return '';
 		}
 
 		if ( ! $consent_api_decides && isset( $_COOKIE['burst_consent'] ) && 'no' === sanitize_text_field( wp_unslash( $_COOKIE['burst_consent'] ) ) ) {
 			return '';
+		}
+
+		// Private mode sets no cookie and no session, so the uid is derived
+		// from the request the way the tracker derives it.
+		if ( 'private_mode' === $this->get_option( 'privacy_level', 'cookie' ) ) {
+			return \Burst\burst_loader()->frontend->tracking->get_tracked_private_uid();
 		}
 
 		$burst_uid = isset( $_COOKIE['burst_uid'] ) ? \Burst\burst_loader()->frontend->tracking->sanitize_uid( $_COOKIE['burst_uid'] ) : false;

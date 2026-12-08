@@ -3,7 +3,8 @@ import test from 'node:test';
 import {
 	getDeviceComparison,
 	getMetricComparison,
-	getPageWeightComparison
+	getPageWeightComparison,
+	getUptimeComparison
 } from './communityComparison';
 import type { BurstCommunityData } from '@/types/burst-settings';
 
@@ -220,3 +221,60 @@ test( 'store metrics rank conversion up and abandoned carts and revenue churn do
 test( 'store metrics stay pending until the community reports them', () => {
 	assert.strictEqual( getMetricComparison( true, communityData, 'revenue_churn', 2 ).state, 'pending' );
 });
+
+const flatUptime = { p5: 100, p10: 100, p25: 100, p50: 100, p75: 100, p90: 100, p95: 100 };
+const uptimeData: BurstCommunityData = {
+	...communityData,
+	uptime_percent: {
+		percentiles: { p5: 98, p10: 99, p25: 99.8, p50: 100, p75: 100, p90: 100, p95: 100 },
+		average: 99.954,
+		share_without_downtime: 63.6
+	}
+};
+
+test( 'a site without downtime reads which share of similar websites managed the same', () => {
+	const comparison = getUptimeComparison( true, uptimeData, 100 );
+
+	assert.strictEqual( comparison.state, 'active' );
+	assert.strictEqual(
+		comparison.text,
+		'No downtime in the last 30 days. 64% of websites with similar traffic managed the same. Based on websites with 5K–10K visitors a month.'
+	);
+});
+
+test( 'a site with downtime reads its rank and the average of similar websites', () => {
+	const comparison = getUptimeComparison( true, uptimeData, 99.4 );
+
+	assert.strictEqual( comparison.state, 'active' );
+	assert.strictEqual(
+		comparison.text,
+		'Your uptime is higher than that of 18% of websites with similar traffic, which average 99.95%. Based on websites with 5K–10K visitors a month.'
+	);
+});
+
+test( 'a site with downtime ranks at the bottom when every similar website had none', () => {
+	const allUp: BurstCommunityData = {
+		...communityData,
+		uptime_percent: { percentiles: flatUptime, average: 100, share_without_downtime: 100 }
+	};
+
+	assert.match( getUptimeComparison( true, allUp, 99.9 ).text, /^Your uptime is higher than that of 5% of websites with similar traffic, which average 100%\./ );
+	assert.match( getUptimeComparison( true, allUp, 100 ).text, /^No downtime in the last 30 days\. 100% of websites/ );
+});
+
+test( 'uptime comparison names all websites using Burst when the visitor range had too few monitors', () => {
+	const fallback: BurstCommunityData = { ...uptimeData, fallback_metrics: [ 'uptime_percent' ] };
+
+	assert.match( getUptimeComparison( true, fallback, 100 ).text, /64% of websites using Burst managed the same\. Too few websites with similar traffic/ );
+	assert.match( getUptimeComparison( true, fallback, 99.4 ).text, /18% of websites using Burst, which average 99\.95%\. Too few websites with similar traffic/ );
+});
+
+test( 'uptime comparison follows the shared states', () => {
+	assert.strictEqual( getUptimeComparison( false, uptimeData, 100 ).state, 'disabled' );
+	assert.strictEqual( getUptimeComparison( true, null, 100 ).state, 'pending' );
+
+	// Community data from before the endpoint reported uptime, and a site value that is not a number.
+	assert.match( getUptimeComparison( true, communityData, 100 ).text, /No comparison for this metric yet/ );
+	assert.strictEqual( getUptimeComparison( true, uptimeData, NaN ).state, 'pending' );
+});
+

@@ -10,8 +10,10 @@ interface AiSetupNoticeProps {
 
 interface SetupStep {
 	message: string;
-	button: string;
-	href: string;
+
+	/** Omitted when no settings page can fix the step. */
+	button?: string;
+	href?: string;
 }
 
 /**
@@ -21,19 +23,25 @@ interface SetupStep {
  * @return Message and button for the first missing step.
  */
 const resolveSetupStep = ( ai: AiAvailability ): SetupStep => {
-	if ( ! ai.ai_plugin_active ) {
+	if ( ! ai.ai_client_loaded ) {
 		return {
-			message: __( 'Activate the WordPress AI plugin to turn these searches into article ideas and outlines.', 'burst-statistics' ),
+			message: __( 'Content ideas need WordPress 7.0 or later, with AI switched on.', 'burst-statistics' )
+		};
+	}
+
+	if ( ! ai.ai_provider_active ) {
+		return {
+			message: __( 'Activate an AI provider plugin, such as AI Provider for Anthropic, to turn these searches into article ideas and outlines.', 'burst-statistics' ),
 			button: __( 'Set up AI', 'burst-statistics' ),
-			href: adminUrl( 'plugins.php' )
+			href: adminUrl( 'options-connectors.php' )
 		};
 	}
 
 	if ( ! ai.has_configured_provider ) {
 		return {
-			message: __( 'Connect an AI provider in the WordPress AI plugin to turn these searches into article ideas and outlines.', 'burst-statistics' ),
+			message: __( 'Add the API key of your AI provider to turn these searches into article ideas and outlines.', 'burst-statistics' ),
 			button: __( 'Set up AI', 'burst-statistics' ),
-			href: adminUrl( 'options-general.php?page=ai-wp-admin' )
+			href: adminUrl( 'options-connectors.php' )
 		};
 	}
 
@@ -56,7 +64,7 @@ const resolveSetupStep = ( ai: AiAvailability ): SetupStep => {
  *
  * @param props    - Component properties.
  * @param props.ai - AI availability flags from the status endpoint.
- * @return The notice with a button to the right settings page.
+ * @return The notice, with a button to the right settings page when one can fix the step.
  */
 export const AiSetupNotice: React.FC<AiSetupNoticeProps> = ({ ai }) => {
 	const step = resolveSetupStep( ai );
@@ -67,12 +75,14 @@ export const AiSetupNotice: React.FC<AiSetupNoticeProps> = ({ ai }) => {
 				<Icon name="sparkles" size={ 14 } color="blue" className="mt-0.5 shrink-0" />
 				<p className="text-xs text-text-black leading-relaxed">{ step.message }</p>
 			</div>
-			<a
-				href={ step.href }
-				className="inline-flex items-center justify-center self-start rounded-md border border-blue-600 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 transition-colors"
-			>
-				{ step.button }
-			</a>
+			{ step.href && step.button && (
+				<a
+					href={ step.href }
+					className="inline-flex items-center justify-center self-start rounded-md border border-blue-600 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 transition-colors"
+				>
+					{ step.button }
+				</a>
+			) }
 		</div>
 	);
 };

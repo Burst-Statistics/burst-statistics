@@ -26,7 +26,7 @@ class Geo_Statistics {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	/**
 	 * Register the geo hooks.
@@ -310,27 +310,7 @@ class Geo_Statistics {
 	 * @return string Sanitized country code.
 	 */
 	public function sanitize_country_code( string $country_code ): string {
-		$is_exclude  = str_starts_with( $country_code, '!' );
-		$clean_code  = $is_exclude ? substr( $country_code, 1 ) : $country_code;
-		$codes       = array_filter( array_map( 'trim', explode( ',', $clean_code ) ), static fn( string $c ): bool => '' !== $c );
-		$allowed     = array_keys( self::get_country_list() );
-		$valid_codes = [];
-
-		foreach ( $codes as $code ) {
-			$upper = strtoupper( sanitize_text_field( $code ) );
-			if ( in_array( $upper, $allowed, true ) ) {
-				$valid_codes[] = $upper;
-			} else {
-				self::error_log( 'Country code is not allowed: ' . $code );
-			}
-		}
-
-		if ( empty( $valid_codes ) ) {
-			return '';
-		}
-
-		$result = implode( ',', $valid_codes );
-		return $is_exclude ? '!' . $result : $result;
+		return $this->sanitize_geo_codes( $country_code, array_keys( self::get_country_list() ), 'Country code' );
 	}
 
 	/**
@@ -340,10 +320,21 @@ class Geo_Statistics {
 	 * @return string Sanitized continent code.
 	 */
 	public function sanitize_continent_code( string $continent_code ): string {
-		$is_exclude  = str_starts_with( $continent_code, '!' );
-		$clean_code  = $is_exclude ? substr( $continent_code, 1 ) : $continent_code;
+		return $this->sanitize_geo_codes( $continent_code, array_keys( self::get_continent_list() ), 'Continent code' );
+	}
+
+	/**
+	 * Sanitize a comma-separated list of geo codes, optionally prefixed with '!' to exclude them.
+	 *
+	 * @param string   $value   Filter value to sanitize.
+	 * @param string[] $allowed Allowed codes.
+	 * @param string   $label   Name of the code type, for the error log.
+	 * @return string Sanitized codes, or an empty string when none is allowed.
+	 */
+	private function sanitize_geo_codes( string $value, array $allowed, string $label ): string {
+		$is_exclude  = str_starts_with( $value, '!' );
+		$clean_code  = $is_exclude ? substr( $value, 1 ) : $value;
 		$codes       = array_filter( array_map( 'trim', explode( ',', $clean_code ) ), static fn( string $c ): bool => '' !== $c );
-		$allowed     = array_keys( self::get_continent_list() );
 		$valid_codes = [];
 
 		foreach ( $codes as $code ) {
@@ -351,7 +342,7 @@ class Geo_Statistics {
 			if ( in_array( $upper, $allowed, true ) ) {
 				$valid_codes[] = $upper;
 			} else {
-				self::error_log( 'Continent code is not allowed: ' . $code );
+				self::error_log( $label . ' is not allowed: ' . $code );
 			}
 		}
 

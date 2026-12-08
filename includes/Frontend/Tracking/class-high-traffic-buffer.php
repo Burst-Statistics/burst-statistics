@@ -36,6 +36,11 @@ class High_Traffic_Buffer {
 	public const CONFIG_FORMAT_VERSION = 1;
 
 	/**
+	 * Config keys holding the PHP session settings of the web server, see session_config().
+	 */
+	private const SESSION_INI_KEYS = [ 'session_save_handler', 'session_save_path', 'session_name', 'session_serialize_handler', 'session_cookie_params' ];
+
+	/**
 	 * Active buffer file name inside the randomized buffer directory.
 	 */
 	public const ACTIVE_BUFFER_FILE = 'burst-buffer.log';
@@ -72,6 +77,10 @@ class High_Traffic_Buffer {
 		}
 		if ( ! has_action( 'deactivated_plugin', [ self::class, 'on_plugin_deactivated' ] ) ) {
 			add_action( 'deactivated_plugin', [ self::class, 'on_plugin_deactivated' ], 10, 1 );
+		}
+		// After Tracking::clear_goals_cache() (priority 1), so has_visit_goals reads the saved goals.
+		if ( ! has_action( 'burst_after_updated_goals', [ self::class, 'ensure_config_file' ] ) ) {
+			add_action( 'burst_after_updated_goals', [ self::class, 'ensure_config_file' ], 20, 0 );
 		}
 	}
 
@@ -159,19 +168,30 @@ class High_Traffic_Buffer {
 			. "return [\n"
 			. "\t'format'     => " . self::CONFIG_FORMAT_VERSION . ",\n"
 			. "\t'enabled'    => true,\n"
-			. "\t'buffer_dir' => '" . addcslashes( $buffer_dir, "'" ) . "',\n"
-			. "];\n";
-
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors.Discouraged
-		$written = @file_put_contents( $config_path, $content, LOCK_EX );
-		if ( false !== $written ) {
-			if ( function_exists( 'opcache_invalidate' ) ) {
-				opcache_invalidate( $config_path, true );
-			}
-			clearstatcache( true, $config_path );
-			return true;
+			. "\t'buffer_dir' => '" . addcslashes( $buffer_dir, "'" ) . "',\n";
+		foreach ( self::session_config() as $key => $value ) {
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Writes a PHP literal into the generated config file.
+			$content .= "\t'" . $key . "' => " . var_export( $value, true ) . ",\n";
 		}
-		return false;
+		$content .= "];\n";
+
+		// Written to a temporary file and renamed over the config, so buffer-endpoint.php never
+		// includes a half-written file. The name ends in .php, so a request for it runs the access
+		// guard instead of showing the buffer path.
+		$tmp_path = $wp_root . 'burst-buffer-config-' . wp_generate_password( 12, false ) . '.tmp.php';
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+		$written = @file_put_contents( $tmp_path, $content );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename, WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $written || ! @rename( $tmp_path, $config_path ) ) {
+			wp_delete_file( $tmp_path );
+			return false;
+		}
+
+		if ( function_exists( 'opcache_invalidate' ) ) {
+			opcache_invalidate( $config_path, true );
+		}
+		clearstatcache( true, $config_path );
+		return true;
 	}
 
 	/**
@@ -192,6 +212,53 @@ class High_Traffic_Buffer {
 	}
 
 	/**
+	 * Read the generated config file.
+	 *
+	 * @return array<string, mixed> The config, or an empty array when it is missing or invalid.
+	 */
+	private static function read_config_file(): array {
+		$config_path = self::get_config_file_path();
+		if ( ! file_exists( $config_path ) ) {
+			return [];
+		}
+
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$config = @include $config_path;
+		return is_array( $config ) ? $config : [];
+	}
+
+	/**
+	 * The site's session settings, so buffer-endpoint.php stores the visitor's
+	 * fingerprint where WordPress requests read it. The endpoint loads neither
+	 * wp-config.php nor plugins, and either can change these from the php.ini
+	 * defaults.
+	 *
+	 * @return array<string, mixed> Session settings, keyed as in the config file.
+	 */
+	private static function session_config(): array {
+		$config = [
+			// Pro's ecommerce frontend listens to this exactly when it adds should_load_ecommerce to the tracker.
+			'has_ecommerce'         => false !== has_action( 'burst_order_created' ),
+			'has_visit_goals'       => ! empty( ( new Tracking() )->get_active_goals( [ 'visits' ] ) ),
+			'session_fallback_path' => Tracking::session_fallback_path(),
+		];
+
+		// The endpoint runs in the web server's PHP. A command-line run (WP-CLI, system cron)
+		// has its own php.ini, so it keeps what the last web request captured.
+		if ( 'cli' === PHP_SAPI ) {
+			return $config + array_intersect_key( self::read_config_file(), array_flip( self::SESSION_INI_KEYS ) );
+		}
+
+		return $config + [
+			'session_save_handler'      => (string) ini_get( 'session.save_handler' ),
+			'session_save_path'         => (string) session_save_path(),
+			'session_name'              => (string) session_name(),
+			'session_serialize_handler' => (string) ini_get( 'session.serialize_handler' ),
+			'session_cookie_params'     => session_get_cookie_params(),
+		];
+	}
+
+	/**
 	 * Ensure burst-buffer-config.php exists and matches current plugin configuration.
 	 */
 	public static function ensure_config_file(): bool {
@@ -204,14 +271,15 @@ class High_Traffic_Buffer {
 			return self::write_config_file();
 		}
 
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		$config = @include $config_path;
+		$config  = self::read_config_file();
+		$session = self::session_config();
 		if (
-			! is_array( $config )
+			[] === $config
 			|| ( $config['format'] ?? 0 ) !== self::CONFIG_FORMAT_VERSION
 			|| empty( $config['enabled'] )
 			|| empty( $config['buffer_dir'] )
 			|| ! is_dir( (string) $config['buffer_dir'] )
+			|| array_intersect_key( $config, $session ) !== $session
 		) {
 			return self::write_config_file();
 		}
@@ -338,29 +406,36 @@ class High_Traffic_Buffer {
 		$start_time     = microtime( true );
 
 		try {
+			// Every hit that reached the buffer before this moment is in a processing file after the rotation.
+			$rotated_at = time();
 			self::rotate_buffer();
 			self::prune_quarantine_files( $buffer_dir );
 
 			$files = glob( $buffer_dir . '*.processing' );
-			if ( empty( $files ) ) {
-				Admin_Options::update( Admin_Option_Category::CORE, 'buffer_last_cron_run', time() );
-				return 0;
-			}
+			if ( ! empty( $files ) ) {
+				sort( $files );
+				$tracking = new Tracking();
 
-			sort( $files );
-			$tracking = new Tracking();
+				foreach ( $files as $file ) {
+					// Under WP-Cron, terminate if 45 seconds have passed.
+					if ( ! $is_cli && ( microtime( true ) - $start_time ) >= 45.0 ) {
+						break;
+					}
 
-			foreach ( $files as $file ) {
-				// Under WP-Cron, terminate if 45 seconds have passed.
-				if ( ! $is_cli && ( microtime( true ) - $start_time ) >= 45.0 ) {
-					break;
+					$ingested        = self::process_processing_file( $file, $tracking, $start_time, $is_cli );
+					$total_ingested += $ingested;
 				}
-
-				$ingested        = self::process_processing_file( $file, $tracking, $start_time, $is_cli );
-				$total_ingested += $ingested;
 			}
 
 			Admin_Options::update( Admin_Option_Category::CORE, 'buffer_last_cron_run', time() );
+
+			/**
+			 * Fires after a buffer run, while the run still holds the buffer lock.
+			 *
+			 * @param int  $rotated_at Time the run took the buffered hits; every hit that arrived earlier is ingested once $is_drained is true.
+			 * @param bool $is_drained Whether the run ingested every processing file, instead of stopping at its time budget.
+			 */
+			do_action( 'burst_buffer_processed', $rotated_at, empty( glob( $buffer_dir . '*.processing' ) ) );
 		} finally {
 			self::stop_processor_when_drained();
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_flock
@@ -385,6 +460,21 @@ class High_Traffic_Buffer {
 		}
 
 		wp_clear_scheduled_hook( 'burst_process_buffer' );
+	}
+
+	/**
+	 * Check whether a hit can still be waiting to be ingested: the mode is on,
+	 * or it was switched off and the buffer still holds hits.
+	 *
+	 * @return bool True if a buffered hit may not be ingested yet.
+	 */
+	public static function may_hold_hits(): bool {
+		if ( self::is_buffer_enabled() ) {
+			return true;
+		}
+
+		// Resolving the buffer directory creates it, so leave it alone on a site that never used the mode.
+		return '' !== (string) get_option( 'burst_buffer_dir_token', '' ) && self::has_unprocessed_hits();
 	}
 
 	/**

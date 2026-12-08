@@ -36,6 +36,6 @@ return [
 	[
 		'id'          => 'uptime_monitoring',
 		'title'       => __( 'Uptime monitoring', 'burst-statistics' ),
-		'description' => __( 'Burst checks your site from outside WordPress and emails configured addresses when it stops responding. Displays real-time status and 30-day uptime percentage in the Today dashboard block.', 'burst-statistics' ),
+		'description' => __( 'Burst checks your site from outside WordPress and emails configured addresses when it stops responding. Displays real-time status and 30-day uptime percentage in the Today dashboard block. With anonymous usage data sharing on, the icon next to the percentage compares it with similar websites.', 'burst-statistics' ),
 	],
 ];

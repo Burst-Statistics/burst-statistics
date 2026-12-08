@@ -34,7 +34,22 @@ class Traffic_Peak {
 	 * Initialize hooks.
 	 */
 	public function init(): void {
-		add_action( 'burst_daily', [ $this, 'update_peak' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
+	}
+
+	/**
+	 * Register Traffic Peak daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['traffic_peak'] = [
+			'callback' => [ $this, 'update_peak' ],
+			'weight'   => 'light',
+			'order'    => 210,
+		];
+		return $jobs;
 	}
 
 	/**

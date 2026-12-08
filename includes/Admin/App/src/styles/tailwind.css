@@ -1,5 +1,8 @@
 /* Dark mode variant: activated when #burst-statistics, #burst-mainwp, or .burst has the .dark class. */
 @custom-variant dark (&:is(#burst-statistics.dark *, #burst-mainwp.dark *, .burst.dark *));
+@custom-variant network-phone (&:where(.burst-network.is-phone *));
+@custom-variant network-tablet (&:where(.burst-network.is-tablet *));
+@custom-variant network-compact (&:where(.burst-network.is-compact *));
 
 @source "../**/*.{js,jsx,ts,tsx}";
 

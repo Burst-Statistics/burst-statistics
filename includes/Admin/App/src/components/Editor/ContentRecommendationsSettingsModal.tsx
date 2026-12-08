@@ -175,7 +175,7 @@ export const ContentRecommendationsSettingsModal: React.FC<SettingsModalProps> =
 							<div className="flex flex-col gap-2.5 rounded-lg bg-gray-50 border border-gray-300 p-3.5 text-xs">
 								<p className="text-text-gray leading-relaxed">
 									{ __(
-										'To generate ideas, Burst sends the search terms and counts below and the titles of your most recent posts to the provider you connected in the WordPress AI plugin. Searches that look like an email address, phone number or postcode are left out. A full draft also sends the chosen title, the outline and your instructions.',
+										'To generate ideas, Burst sends the search terms and counts below and the titles of your most recent posts to the AI provider you connected. Searches that look like an email address, phone number or postcode are left out. A full draft also sends the chosen title, the outline and your instructions.',
 										'burst-statistics'
 									) }
 								</p>

@@ -1,7 +1,8 @@
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { doAction, getAction } from '@/utils/api';
 import useDateRange from '@/hooks/useDateRange';
-import { uploadChunksTo } from '@/utils/chunkedUpload';
+import { processUploadUntilDone, uploadChunksTo, type UploadProcessResponse } from '@/utils/chunkedUpload';
 import { __ } from '@wordpress/i18n';
 
 export interface AICrawlerBuckets {
@@ -104,21 +105,48 @@ export interface AICrawlerLogUploadResult {
 }
 
 /**
- * Upload an access log in chunks; the finalize route ingests it and deletes it.
+ * Progress of a log upload: sending the file, unpacking a .gz log, then counting its crawler visits.
+ */
+export interface AICrawlerLogUploadProgress {
+	phase: 'upload' | 'unpack' | 'process';
+	percentage: number;
+}
+
+/**
+ * Response of the process route: the summary so far and how far it got.
+ */
+interface AICrawlerLogProcessResponse extends AICrawlerLogUploadResult, UploadProcessResponse {}
+
+/**
+ * Upload an access log in chunks, then let the server count it in slices until it is done.
  *
- * A large log can outlast the server's time limit. The server stores what it
- * counted in steps, so the error tells the user an upload of the same file continues.
+ * Each slice fits the server's time limit and is stored, and the server deletes the log
+ * when it is done. When the server keeps failing, what it counted stays stored, so the
+ * error tells the user an upload of the same file continues.
  *
  * @param file Log file to upload.
+ * @param onProgress Callback with the phase and percentage.
+ * @param signal Stops the upload and the processing loop.
  * @return Ingest summary.
  */
-const uploadLogFile = ( file: File ): Promise<AICrawlerLogUploadResult> =>
-	uploadChunksTo<AICrawlerLogUploadResult>(
+const uploadLogFile = async( file: File, onProgress: ( progress: AICrawlerLogUploadProgress ) => void, signal: AbortSignal ): Promise<AICrawlerLogUploadResult> => {
+	const { upload_id: uploadId } = await uploadChunksTo<{ upload_id: string }>(
 		'ai-crawler',
 		file,
+		({ percentage }) => onProgress({ phase: 'upload', percentage }),
 		undefined,
-		__( 'The server stopped before the end of the log. The visits counted so far are saved. Upload the same file again in a few minutes to count the rest.', 'burst-statistics' )
+		signal
 	);
+
+	return processUploadUntilDone<AICrawlerLogProcessResponse>(
+		'ai-crawler',
+		uploadId,
+		( percentage, response ) => onProgress({ phase: 'unpack' === response.phase ? 'unpack' : 'process', percentage }),
+		__( 'The server stopped before the end of the log. The visits counted so far are saved. Upload the same file again in a few minutes to count the rest.', 'burst-statistics' ),
+		undefined,
+		signal
+	);
+};
 
 /**
  * Custom hook to fetch AI crawler data, status, and perform credential actions.
@@ -191,9 +219,20 @@ export const useAICrawlerData = () => {
 		onSuccess: invalidateCrawlerQueries
 	});
 
+	const [ logUploadProgress, setLogUploadProgress ] = useState<AICrawlerLogUploadProgress | null>( null );
+
+	// Aborted on unmount: the upload's state lives in this hook, so an upload that outlived it, such as
+	// after the wizard closes, would run unseen until the next upload purged its sandbox. What the server
+	// stored stays, so uploading the same file again continues.
+	const logUploadAbort = useRef<AbortController | null>( null );
+	useEffect( () => () => logUploadAbort.current?.abort(), []);
 	const uploadLogMutation = useMutation({
-		mutationFn: uploadLogFile,
-		onSuccess: invalidateCrawlerQueries
+		mutationFn: ( file: File ) => {
+			logUploadAbort.current = new AbortController();
+			return uploadLogFile( file, setLogUploadProgress, logUploadAbort.current.signal );
+		},
+		onSuccess: invalidateCrawlerQueries,
+		onSettled: () => setLogUploadProgress( null )
 	});
 
 	return {
@@ -218,6 +257,7 @@ export const useAICrawlerData = () => {
 		disconnectSource: disconnectSourceMutation.mutateAsync,
 		saveMinimum: saveMinimumMutation.mutateAsync,
 		uploadLog: uploadLogMutation.mutateAsync,
-		isUploadingLog: uploadLogMutation.isPending
+		isUploadingLog: uploadLogMutation.isPending,
+		logUploadProgress
 	};
 };

@@ -1,0 +1,61 @@
+{
+	"traffic_drop_threshold": -0.3,
+	"growth_threshold": 0.05,
+	"signal_priority": [
+		"tracking",
+		"endpoint",
+		"setup",
+		"cron",
+		"goals"
+	],
+	"signals": {
+		"tracking": {
+			"down": {
+				"severity": 0,
+				"tone": "bad",
+				"primary": true
+			},
+			"suspect": {
+				"severity": 1,
+				"tone": "warn"
+			},
+			"nohistory": {
+				"severity": 3,
+				"tone": "wait"
+			}
+		},
+		"endpoint": {
+			"error": {
+				"severity": 0,
+				"tone": "bad",
+				"primary": true
+			},
+			"rest": {
+				"severity": 1,
+				"tone": "warn",
+				"primary": true
+			}
+		},
+		"setup": {
+			"action": {
+				"severity": 0,
+				"tone": "bad",
+				"primary": true
+			}
+		},
+		"cron": {
+			"down": {
+				"severity": 1,
+				"tone": "warn",
+				"primary": true
+			}
+		},
+		"goals": {
+			"warning": {
+				"severity": 1,
+				"tone": "warn",
+				"primary": true
+			}
+		}
+	}
+}

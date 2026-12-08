@@ -1,7 +1,9 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import useDateRange from '@/hooks/useDateRange';
 import useFilters from '@/hooks/useFilters';
 import getSearchTermsData from '@/api/getSearchTermsData';
+import { useSearchTermDeletionStore, withoutHiddenTerms } from './searchTermDeletionQueue';
 
 /**
  * A single search-term data row.
@@ -68,8 +70,9 @@ export function useSearchTermsData(): UseSearchTermsDataReturn {
 	const { startDate, endDate, range } = useDateRange();
 	const { getActiveFilters } = useFilters();
 	const filters = getActiveFilters();
+	const hiddenTerms = useSearchTermDeletionStore( ( state ) => state.hiddenTerms );
 
-	const { data = [], isLoading, isFetching, error } = useQuery({
+	const { data, isLoading, isFetching, error } = useQuery({
 		queryKey: [ 'search_terms', startDate, endDate, filters ],
 
 		// fallow-ignore-next-line code-duplication -- Idiomatic React Query pattern; each hook owns its distinct query key and fetcher; shared abstraction would reduce type safety.
@@ -77,8 +80,11 @@ export function useSearchTermsData(): UseSearchTermsDataReturn {
 		enabled: !! startDate && !! endDate
 	});
 
+	// The REST response can be a non-array (e.g. an error object).
+	const visibleRows = useMemo( () => withoutHiddenTerms( Array.isArray( data ) ? data : [], hiddenTerms ), [ data, hiddenTerms ]);
+
 	return {
-		data,
+		data: visibleRows,
 		isLoading: isLoading || isFetching,
 		error: ( error as Error | null ) ?? null
 	};

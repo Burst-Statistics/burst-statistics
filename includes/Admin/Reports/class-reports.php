@@ -35,7 +35,7 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 		 *
 		 * @var string
 		 */
-		public const BUILD = '3.7.6';
+		public const BUILD = '3.7.7';
 
 		/**
 		 * Constructor

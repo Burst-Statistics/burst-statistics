@@ -7,7 +7,7 @@ test('tasks should be executed without errors, all cron jobs should run without 
     await login(page);
 
     //e.g. all tasks run on daily
-    await wpCli('cron event run burst_daily');
+    await wpCli('burst run_daily');
     await wpCli('cron event run burst_every_hour');
     await wpCli('cron event run burst_weekly');
 

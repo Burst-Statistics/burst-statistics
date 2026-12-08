@@ -6,11 +6,13 @@ use Burst\Admin\App\Fields\Reporting_Fields;
 use Burst\Admin\Admin_Options;
 use Burst\Admin\DomainTypes\Admin_Option_Category;
 use Burst\Admin\App\Menu\Menu;
+use Burst\Admin\Capability\Network_Guard;
 use Burst\Admin\Burst_Onboarding\Burst_Onboarding;
 use Burst\Admin\Reports\Reports;
 use Burst\Admin\Statistics\Filter_Registry;
 use Burst\Admin\Statistics\Goal_Statistics;
 use Burst\Admin\Statistics\Post_Visibility;
+use Burst\Admin\Goals\Hook_Scanner;
 use Burst\Admin\Statistics\Statistics_Query;
 use Burst\Admin\Tracking_Health;
 use Burst\Frontend\Endpoint;
@@ -71,7 +73,7 @@ class App {
 		add_action( 'burst_weekly', [ $this, 'init_cleanup' ] );
 		add_action( 'burst_weekly_clear_referrers_cron', [ $this, 'weekly_clear_referrers_table' ] );
 		add_action( 'burst_weekly_clear_spam_browsers_cron', [ $this, 'weekly_clear_spam_browsers' ] );
-		add_action( 'burst_daily', [ $this, 'maybe_update_plugin_slug' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_action( 'admin_enqueue_scripts', [ $this, 'dequeue_conflicting_styles' ], 99999 );
 		add_action( 'admin_print_styles', [ $this, 'dequeue_conflicting_styles' ], 99999 );
 		add_action( 'admin_head', [ $this, 'dequeue_conflicting_styles' ], 99999 );
@@ -83,6 +85,21 @@ class App {
 
 		$onboarding = new Burst_Onboarding();
 		$onboarding->init();
+	}
+
+	/**
+	 * Register App daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['maybe_update_plugin_slug'] = [
+			'callback' => [ $this, 'maybe_update_plugin_slug' ],
+			'weight'   => 'light',
+			'order'    => 90,
+		];
+		return $jobs;
 	}
 
 	/**
@@ -501,6 +518,7 @@ class App {
 		'goals/upsert_for_block' => 'goals_upsert_for_block',
 		'goals/delete'           => 'goals_delete',
 		'goals/set'              => 'goals_set',
+		'goals/hooks'            => 'goals_hooks',
 		'posts'                  => 'posts',
 		'reports'                => 'reports',
 	];
@@ -558,7 +576,29 @@ class App {
 			}
 		}
 
+		if ( in_array( $endpoint, $this->registered_fallback_endpoints(), true ) ) {
+			return 'registered';
+		}
+
 		return '';
+	}
+
+	/**
+	 * Read-only endpoints that other code (Pro) serves on the AJAX fallback.
+	 *
+	 * Each one is matched exactly and dispatched through the
+	 * burst_ajax_fallback_dispatch filter. They are never write handlers, so
+	 * the do_action AJAX action cannot reach them.
+	 *
+	 * @return string[] Endpoints relative to burst/v1/, e.g. 'campaign-links'.
+	 */
+	private function registered_fallback_endpoints(): array {
+		$endpoints = apply_filters( 'burst_ajax_fallback_endpoints', [] );
+		if ( ! is_array( $endpoints ) ) {
+			return [];
+		}
+
+		return array_values( array_filter( $endpoints, 'is_string' ) );
 	}
 
 	/**
@@ -809,6 +849,9 @@ class App {
 				case 'goals_set':
 					$response = $this->rest_api_goals_set( $request, $data );
 					break;
+				case 'goals_hooks':
+					$response = $this->rest_api_goals_hooks( $request );
+					break;
 				case 'posts':
 					$response = $this->get_posts( $request, $data );
 					break;
@@ -827,6 +870,14 @@ class App {
 					$req = new \WP_REST_Request();
 					$req->set_param( 'action', $name );
 					$response = $this->get_action( $req, $merged );
+					break;
+				case 'registered':
+					// A read endpoint Pro registered through burst_ajax_fallback_endpoints;
+					// its handler checks its own permission as well.
+					$custom = apply_filters( 'burst_ajax_fallback_dispatch', null, $action, $merged, $data, $request );
+					if ( null !== $custom ) {
+						$response = $custom;
+					}
 					break;
 			}
 		}
@@ -1373,6 +1424,26 @@ class App {
 				'permission_callback' => function () {
 					return $this->user_can_manage();
 				},
+			]
+		);
+
+		register_rest_route(
+			'burst/v1',
+			'goals/hooks',
+			[
+				'methods'             => 'GET',
+				'callback'            => [ $this, 'rest_api_goals_hooks' ],
+				'permission_callback' => function () {
+					return $this->user_can_manage();
+				},
+				'args'                => [
+					'search' => [
+						'required'          => false,
+						'type'              => 'string',
+						'sanitize_callback' => 'sanitize_text_field',
+						'default'           => '',
+					],
+				],
 			]
 		);
 
@@ -2266,6 +2337,7 @@ class App {
 				'chat_status'            => 'manage_burst_statistics',
 				'chat_models'            => 'manage_burst_statistics',
 				'check_green_hosting'    => 'manage_burst_statistics',
+				'delete_search_terms'    => 'manage_burst_statistics',
 				'tour_progress'          => 'manage_burst_statistics',
 				'tour_complete_feature'  => 'manage_burst_statistics',
 				'tour_dismiss'           => 'manage_burst_statistics',
@@ -2343,7 +2415,10 @@ class App {
 	 * Whether the current user may run an action or read a data type.
 	 *
 	 * Fails closed: a name without an entry, or with a capability Burst does
-	 * not know, is refused. A refused name that has no entry at all is reported
+	 * not know, is refused. Besides Burst's own capabilities an entry may name
+	 * manage_network, for an action or data type that covers the whole network:
+	 * every site administrator holds the Burst capabilities for their own site,
+	 * so those never open network data. A refused name that has no entry at all is reported
 	 * with _doing_it_wrong(), so a handler that was added without a registry
 	 * entry shows up in the debug log and fails the tests that call it,
 	 * instead of only returning an empty response.
@@ -2368,6 +2443,7 @@ class App {
 			'manage_burst_statistics'     => $this->user_can_manage(),
 			'view_sales_burst_statistics' => $this->user_can_view_sales( $request ),
 			'view_burst_statistics'       => $this->user_can_view( $request ),
+			'manage_network'              => is_multisite() && current_user_can( 'manage_network' ),
 			default                       => false,
 		};
 	}
@@ -2648,13 +2724,16 @@ class App {
 			unset( $data['success'] );
 
 			if ( isset( $data['message'] ) ) {
-				return new \WP_REST_Response(
-					[
-						'message' => $data['message'],
-						'success' => false,
-					],
-					$status
-				);
+				$refusal = [
+					'message' => $data['message'],
+					'success' => false,
+				];
+				// A refusal carries its message only. The one addition is the link that solves it, by name, so a
+				// handler cannot expose other data through a failure.
+				if ( isset( $data['upgradeUrl'] ) && is_string( $data['upgradeUrl'] ) ) {
+					$refusal['upgradeUrl'] = esc_url_raw( $data['upgradeUrl'] );
+				}
+				return new \WP_REST_Response( $refusal, $status );
 			} else {
 				return new \WP_REST_Response(
 					[
@@ -2738,8 +2817,9 @@ class App {
 			// Track which fields were actually updated, and their value before
 			// this save: $options is overwritten in the loop below, so the
 			// after-save hook cannot read the previous value from it.
-			$updated_fields = [];
-			$prev_values    = [];
+			$updated_fields  = [];
+			$prev_values     = [];
+			$rejected_fields = [];
 			foreach ( $data['fields'] as $field_id => $value ) {
 				// Validate field exists in config.
 				if ( ! isset( $config_fields[ $field_id ] ) ) {
@@ -2753,8 +2833,13 @@ class App {
 				// Allow modification before save.
 				// deprecated.
 				do_action( 'burst_before_save_option', $field_id, $value, $prev_value, $type );
-				// Sanitize the value.
-				$sanitized_value = $this->sanitize_field( $value, $type );
+				// Sanitize the value. A refused value (wrong type, or not one of the
+				// field's options) keeps the stored value instead of overwriting it.
+				$sanitized_value = $this->sanitize_field( $value, $type, $config_field );
+				if ( null === $sanitized_value ) {
+					$rejected_fields[] = $field_id;
+					continue;
+				}
 				do_action( 'burst_before_save_field', $field_id, $sanitized_value, $prev_value, $type );
 
 				// Allow filtering of sanitized value.
@@ -2784,6 +2869,26 @@ class App {
 				do_action( 'burst_after_saved_fields', $updated_fields );
 			}
 
+			// The valid fields are saved; a refused field is reported, so the
+			// caller never reads "saved" for a value that was not stored. Like
+			// the nonce and format errors above, this answers 200 without
+			// request_success: the client shows the message as an error, while
+			// a 4xx would make it retry the whole save through the AJAX fallback.
+			if ( ! empty( $rejected_fields ) ) {
+				return new \WP_REST_Response(
+					[
+						'success'         => false,
+						'rejected_fields' => $rejected_fields,
+						'message'         => sprintf(
+							// translators: %s: comma-separated list of setting ids.
+							__( 'These settings were not saved because their value is not allowed: %s', 'burst-statistics' ),
+							implode( ', ', $rejected_fields )
+						),
+					],
+					200
+				);
+			}
+
 			// Return success response.
 			return new \WP_REST_Response(
 				[
@@ -2802,6 +2907,18 @@ class App {
 					'success' => false,
 					'message' => $e->getMessage(),
 				]
+			);
+		} catch ( \Throwable $e ) {
+			// A PHP error (such as a TypeError) still answers in JSON instead of the
+			// critical error page. Its message can hold file paths, so it is logged,
+			// not returned.
+			self::error_log( 'Saving settings failed: ' . $e->getMessage() );
+			return new \WP_REST_Response(
+				[
+					'success' => false,
+					'message' => __( 'The settings could not be saved.', 'burst-statistics' ),
+				],
+				500
 			);
 		}
 	}
@@ -3336,6 +3453,49 @@ class App {
 	}
 
 	/**
+	 * Search WordPress action hooks declared by active plugins and the active theme.
+	 *
+	 * @param \WP_REST_Request $request REST request.
+	 * @return \WP_REST_Response Response with matching hook names.
+	 */
+	public function rest_api_goals_hooks( \WP_REST_Request $request ): \WP_REST_Response {
+		if ( ! $this->user_can_manage() ) {
+			return new \WP_REST_Response(
+				[
+					'request_success' => false,
+					'message'         => 'You do not have permission to perform this action.',
+				],
+				403
+			);
+		}
+
+		$raw_nonce = $request->get_param( 'nonce' );
+		$nonce     = is_scalar( $raw_nonce ) ? (string) $raw_nonce : '';
+		if ( ! $this->verify_nonce( $nonce, 'burst_nonce' ) ) {
+			return new \WP_REST_Response(
+				[
+					'request_success' => false,
+					'success'         => false,
+					'message'         => $this->nonce_expired_feedback,
+				],
+				403
+			);
+		}
+
+		$raw_search = $request->get_param( 'search' );
+		$search     = is_scalar( $raw_search ) ? sanitize_text_field( (string) $raw_search ) : '';
+		$hooks      = Hook_Scanner::get_matching_hooks( $search, 20 );
+
+		return new \WP_REST_Response(
+			[
+				'request_success' => true,
+				'hooks'           => $hooks,
+			],
+			200
+		);
+	}
+
+	/**
 	 * Get the menu for the settings page in Burst
 	 *
 	 * @param \WP_REST_Request $request The REST API request object.
@@ -3408,25 +3568,6 @@ class App {
 		// Shuffle array and take 6 random entries.
 		shuffle( $decoded );
 		return array_slice( $decoded, 0, 6 );
-	}
-
-	/**
-	 * Sanitize an ip number
-	 */
-	public function sanitize_ip_field( string $value ): string {
-		if ( ! $this->user_can_manage() ) {
-			return '';
-		}
-
-		$ips = explode( PHP_EOL, $value );
-		// remove whitespace.
-		$ips = array_map( 'trim', $ips );
-		$ips = array_filter( $ips, static fn( $ip ) => $ip !== '' );
-		// remove duplicates.
-		$ips = array_unique( $ips );
-		// sanitize each ip.
-		$ips = array_map( 'sanitize_text_field', $ips );
-		return implode( PHP_EOL, $ips );
 	}
 
 	/**
@@ -3616,6 +3757,6 @@ class App {
 			return;
 		}
 
-		update_site_option( 'burst_track_network_wide', (bool) $value );
+		Network_Guard::update_site_option( 'burst_track_network_wide', (bool) $value );
 	}
 }

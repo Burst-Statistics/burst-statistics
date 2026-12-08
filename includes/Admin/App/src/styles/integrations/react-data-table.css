@@ -90,4 +90,28 @@
 	.rdt_TableCell[data-column-id="ai_match"] {
 		padding-left: 1.5rem !important;
 	}
+
+	/*
+	 * Row actions show on row hover and keyboard focus. Touch screens have no
+	 * hover, so they always show them.
+	 */
+	.burst-row-actions .rdt_TableBody .rdt_TableRow:hover,
+	.burst-row-actions .rdt_TableBody .rdt_TableRow:hover .rdt_TableCell {
+		background-color: var(--color-gray-50) !important;
+	}
+	.burst-row-action {
+		transition: opacity 150ms, color 150ms, background-color 150ms;
+	}
+	.rdt_TableRow .burst-row-action svg {
+		opacity: 1 !important;
+	}
+	@media (hover: hover) {
+		.burst-row-action {
+			opacity: 0;
+		}
+		.rdt_TableRow:hover .burst-row-action,
+		.burst-row-action:focus-visible {
+			opacity: 1;
+		}
+	}
 }

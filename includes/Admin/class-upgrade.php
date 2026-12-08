@@ -12,7 +12,8 @@ use Burst\Traits\Database_Helper;
 use Burst\Traits\Save;
 use Burst\Frontend\Goals\Goals;
 use Burst\Frontend\Tracking\Multi_Domain_Detector;
-use Burst\Frontend\Share\Viewer_Lockdown;
+use Burst\Admin\Share\Services\Share_Auth;
+use Burst\Admin\Share\Services\Share_Token_Store;
 use Burst\Admin\Search_Console\State_Store;
 use Burst\Admin\DB_Upgrade\Page_Url_Id_Migration;
 use Burst\Admin\DB_Upgrade\Page_Url_Language_Repair;
@@ -28,7 +29,7 @@ class Upgrade {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	/**
 	 * How often one version may postpone the upgrade for a table that does not
@@ -53,6 +54,11 @@ class Upgrade {
 	 * request held the upgrade lock, reported by Admin::run_table_init_hook().
 	 */
 	private static bool $install_lock_unavailable = false;
+
+	/**
+	 * Whether run_upgrade() is running in this request. See is_running().
+	 */
+	private static bool $is_running = false;
 
 	/**
 	 * Standalone backend options folded into the category rows, as category =>
@@ -302,6 +308,43 @@ class Upgrade {
 			return;
 		}
 
+		// Network_Guard allows network-wide writes while the upgrade runs,
+		// whoever triggered it; finally clears the flag on every exit, a
+		// thrown error included, so the rest of the request is not trusted.
+		self::$is_running = true;
+		try {
+			$this->run_upgrade( $prev_version, $new_version );
+		} finally {
+			self::$is_running = false;
+		}
+	}
+
+	/**
+	 * Whether an upgrade is running in this request.
+	 *
+	 * Network_Guard reads it: the upgrade routines write network state with
+	 * fixed values that take nothing from the request, and they must keep
+	 * running for whoever triggers the upgrade, a site administrator or an
+	 * anonymous visitor through WP-Cron included.
+	 *
+	 * @return bool True between the start and the end of run_upgrade().
+	 */
+	public static function is_running(): bool {
+		return self::$is_running;
+	}
+
+	/**
+	 * Run the install and the upgrade routines from the stored version to the
+	 * installed one. Called by check_upgrade() once it has decided the upgrade
+	 * may run in this request.
+	 *
+	 * Side effects: installs the tables, runs every upgrade routine between the
+	 * two versions and stores the new version.
+	 *
+	 * @param string|null $prev_version The stored version, null on a fresh install.
+	 * @param string      $new_version  The installed version.
+	 */
+	private function run_upgrade( ?string $prev_version, string $new_version ): void {
 		// Only the install of this upgrade decides whether its routines run.
 		self::reset_install_state();
 
@@ -580,9 +623,11 @@ class Upgrade {
 			burst_reinstall_rest_api_optimizer();
 
 			if ( class_exists( '\WP_Application_Passwords' ) ) {
-				$viewer = get_user_by( 'login', Viewer_Lockdown::VIEWER_LOGIN );
-				if ( $viewer ) {
-					\WP_Application_Passwords::delete_all_application_passwords( $viewer->ID );
+				// Only Burst's own viewer: never write to an account someone else
+				// registered under the viewer login.
+				$viewer_id = ( new \Burst\Admin\Share\Share() )->auth->get_viewer_user();
+				if ( $viewer_id > 0 ) {
+					\WP_Application_Passwords::delete_all_application_passwords( $viewer_id );
 				}
 			}
 
@@ -837,6 +882,11 @@ class Upgrade {
 			}
 		}
 
+		if ( null !== $prev_version && version_compare( $prev_version, '3.7.7', '<' ) ) {
+			$this->mark_noop_upgrade( '3.7.7', $prev_version );
+			$this->repair_viewer_on_network_site();
+		}
+
 		// bump-version.sh inserts new release versions above this line — do not remove.
 		$admin = new Admin();
 		$admin->run_table_init_hook();
@@ -935,6 +985,36 @@ class Upgrade {
 				delete_option( 'burst_' . $names[ $name ] );
 			}
 		}
+	}
+
+	/**
+	 * Give this site of a network the viewer role, and the viewer account
+	 * when the site already shares statistics.
+	 *
+	 * The viewer account is one network user, but it only got the
+	 * burst_viewer role on the first site that created a share link, so share
+	 * links of other sites signed visitors in without access. Runs once per
+	 * site, on that site's own upgrade. The account is only added to a site
+	 * with stored share links; other sites add it when they create one.
+	 *
+	 * Side effects: creates the burst_viewer role on this site and may add the
+	 * viewer account to it.
+	 */
+	private function repair_viewer_on_network_site(): void {
+		if ( ! is_multisite() ) {
+			return;
+		}
+
+		Capability::add_viewer_role();
+
+		// Only Burst's own viewer: an account someone else registered under
+		// the viewer login must never get the burst_viewer role.
+		$viewer = ( new \Burst\Admin\Share\Share() )->auth->get_viewer_account();
+		if ( null === $viewer || empty( Share_Token_Store::get_all() ) ) {
+			return;
+		}
+
+		Share_Auth::add_viewer_to_current_site( $viewer );
 	}
 
 	/**

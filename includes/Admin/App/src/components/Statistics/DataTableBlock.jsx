@@ -1,5 +1,5 @@
 import { __, _n, sprintf } from '@wordpress/i18n';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import * as Checkbox from '@radix-ui/react-checkbox';
 import PopoverFilter from '../Common/PopoverFilter';
 import SearchButton from '../Common/SearchButton';
@@ -25,6 +25,9 @@ import ClickToFilter from '@/components/Common/ClickToFilter';
 import NotFoundHitsCell from '@/components/NotFoundPages/NotFoundHitsCell';
 import SmartMatchSummary from '@/components/SearchTerms/SmartMatchSummary';
 import { getSearchTermsTableConfig } from '@/components/SearchTerms/searchTermsTableConfig';
+import { deleteTermColumn } from '@/components/SearchTerms/deleteTermColumn';
+import { useCanDeleteSearchTerms } from '@/components/SearchTerms/useCanDeleteSearchTerms';
+import { useSearchTermDeletionStore, withoutHiddenTerms } from '@/components/SearchTerms/searchTermDeletionQueue';
 import { isSmartMatchActive as getIsSmartMatchActive } from '@/components/SearchTerms/isSmartMatchActive';
 import {
 	getCountryName,
@@ -35,8 +38,18 @@ import { format, subDays } from 'date-fns';
 import { safeDecodeURI } from '@/utils/lib';
 import { getLicensedColumns } from '@/utils/getLicensedColumns';
 import {useBlockConfig} from '@/hooks/useBlockConfig';
+import { useFilters } from '@/hooks/useFilters';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import Icon from '@/utils/Icon';
+import useShareableLinkStore from '@/store/useShareableLinkStore';
+import { CampaignLazyErrorBoundary } from '@/components/CampaignBuilder/CampaignLazyErrorBoundary';
+
+const CampaignsCreateLinkButton = lazy( () => import( '@/components/CampaignBuilder/CampaignsCreateLinkButton' ) );
+const CampaignsBlockFooterNotice = lazy( () =>
+	import( '@/components/CampaignBuilder/CampaignsBlockFooterNotice' ).then( ( module ) => ({
+		default: module.CampaignsBlockFooterNotice
+	}) )
+);
 
 /**
  * Resolve a hostname from a potentially incomplete site URL.
@@ -382,7 +395,8 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 	// The AI match column only exists while the SmartMatch Search plugin is active.
 	const isSmartMatchActive = getIsSmartMatchActive();
 
-	const { isPro, isLicenseValid } = useLicenseData();
+	const { isPro, isLicenseValid, isLicenseValidFor } = useLicenseData();
+	const { isShareableLinkViewer } = useShareableLinkStore();
 
 	const config = {
 		pages: {
@@ -545,6 +559,8 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 			searchable: true,
 			defaultColumns: [
 				'campaign',
+				'utm_source',
+				'medium',
 				'visitors',
 				...( shouldLoadEcommerce ? [ 'sales', 'revenue', 'conversion_rate' ] : [ 'conversions', 'conversion_rate' ])
 			],
@@ -1162,8 +1178,37 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 	);
 
 	const data = query.data || {};
-	const tableData = useMemo( () => data.data || [], [ data.data ]);
+	const hiddenTerms = useSearchTermDeletionStore( ( state ) => state.hiddenTerms );
+	const tableData = useMemo( () => {
+		const rows = data.data || [];
+		return 'search_terms' === selectedConfig && Array.isArray( rows ) ? withoutHiddenTerms( rows, hiddenTerms ) : rows;
+	}, [ data.data, selectedConfig, hiddenTerms ]);
+	const canDeleteSearchTerms = useCanDeleteSearchTerms();
+	const showDeleteTerm = canDeleteSearchTerms && isInOverlay && ! isReport && 'search_terms' === selectedConfig;
 	const columnsData = data.columns;
+	const campaignLinksMeta = data.campaignLinksMeta || null;
+	const isCampaignBuilderEnabled = isPro && isLicenseValidFor( 'sources' ) && 'campaigns' === selectedConfig && ! isReport && ! isShareableLinkViewer;
+	const [ enhanceCampaignsFn, setEnhanceCampaignsFn ] = useState( null );
+
+	useEffect( () => {
+		if ( ! isCampaignBuilderEnabled || enhanceCampaignsFn ) {
+			return;
+		}
+		let cancelled = false;
+		import( '@/components/CampaignBuilder/campaignTableEnhancer' )
+			.then( ( module ) => {
+				if ( ! cancelled ) {
+					setEnhanceCampaignsFn( () => module.enhanceCampaignsColumns );
+				}
+			})
+			.catch( () => {
+
+				// Leave enhanceCampaignsFn null if optional enhancer chunk fails to load.
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [ isCampaignBuilderEnabled, enhanceCampaignsFn ]);
 
 	/**
 	 * To enable searching on formatted values, we need to get the formatted value.
@@ -1342,69 +1387,89 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 	// Replace column cell renderers when needed:
 	// 1. In pages table: inject parameter variations badge if enabled.
 	// 2. In not_found_pages table: inject referrers popover on hits column.
-	const enhancedColumnsData = useMemo( () => {
-		if ( ! paramVariationsEnabled && 'not_found_pages' !== selectedConfig ) {
-			return sortedColumnsData;
+	// 3. In campaigns table: inject NEW badge, waiting state, and Copy link button.
+	const dataColumns = useMemo( () => {
+		let nextColumns = sortedColumnsData;
+
+		if ( paramVariationsEnabled || 'not_found_pages' === selectedConfig ) {
+			nextColumns = sortedColumnsData.map( ( col ) => {
+				if ( paramVariationsEnabled && 'page_url' === col.id ) {
+					return {
+						...col,
+						cell: ( row ) => {
+							const value = row[col.id];
+							const count = Number( row?.parameter_count ?? 0 );
+							const badge = 0 < count ? (
+								<span className="shrink-0 rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+									{sprintf(
+
+										// translators: %d is the number of parameter variations recorded for this page.
+										_n( '%d parameter', '%d parameters', count, 'burst-statistics' ),
+										count
+									)}
+								</span>
+							) : null;
+
+							return (
+								<ClickToFilter
+									filter="page_url"
+									filterValue={value}
+									row={row}
+									afterChildren={badge}
+								>
+									{safeDecodeURI( value )}
+								</ClickToFilter>
+							);
+						}
+					};
+				}
+
+				if ( 'not_found_pages' === selectedConfig && 'hits' === col.id ) {
+					const originalCell = col.cell;
+					return {
+						...col,
+						minWidth: '120px',
+						cell: ( row ) => (
+							<NotFoundHitsCell
+								pageUrl={row.page_url}
+								hits={row.hits}
+								formattedHits={originalCell ? originalCell( row ) : undefined}
+							/>
+						)
+					};
+				}
+
+				return col;
+			});
 		}
-		return sortedColumnsData.map( ( col ) => {
-			if ( paramVariationsEnabled && 'page_url' === col.id ) {
-				return {
-					...col,
-					cell: ( row ) => {
-						const value = row[col.id];
-						const count = Number( row?.parameter_count ?? 0 );
-						const badge = 0 < count ? (
-							<span className="shrink-0 rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-								{sprintf(
 
-									// translators: %d is the number of parameter variations recorded for this page.
-									_n( '%d parameter', '%d parameters', count, 'burst-statistics' ),
-									count
-								)}
-							</span>
-						) : null;
+		if ( isCampaignBuilderEnabled && enhanceCampaignsFn ) {
+			return enhanceCampaignsFn( nextColumns, activeColumns, campaignLinksMeta );
+		}
 
-						return (
-							<ClickToFilter
-								filter="page_url"
-								filterValue={value}
-								row={row}
-								afterChildren={badge}
-							>
-								{safeDecodeURI( value )}
-							</ClickToFilter>
-						);
-					}
-				};
-			}
+		return nextColumns;
+	}, [ sortedColumnsData, paramVariationsEnabled, selectedConfig, isCampaignBuilderEnabled, enhanceCampaignsFn, activeColumns, campaignLinksMeta ]);
 
-			if ( 'not_found_pages' === selectedConfig && 'hits' === col.id ) {
-				const originalCell = col.cell;
-				return {
-					...col,
-					minWidth: '120px',
-					cell: ( row ) => (
-						<NotFoundHitsCell
-							pageUrl={row.page_url}
-							hits={row.hits}
-							formattedHits={originalCell ? originalCell( row ) : undefined}
-						/>
-					)
-				};
-			}
+	const enhancedColumnsData = useMemo(
+		() => ( showDeleteTerm && 0 < dataColumns.length ? [ ...dataColumns, deleteTermColumn ] : dataColumns ),
+		[ dataColumns, showDeleteTerm ]
+	);
 
-			return col;
-		});
-	}, [ sortedColumnsData, paramVariationsEnabled, selectedConfig ]);
-
-	// Reset to page 1 when the dataset changes.
+	// Reset to page 1 when the dataset changes. Deleting a row keeps the page:
+	// the expanded search_terms table is the only one that removes rows itself.
+	const resetPageKey = showDeleteTerm ? JSON.stringify([ startDate, endDate, args ]) : enrichedFilteredData.length;
 	useEffect( () => {
 		setCurrentPage( 1 );
-	}, [ enrichedFilteredData.length, selectedConfig, filterText ]);
+	}, [ resetPageKey, selectedConfig, filterText ]);
 
 	const totalRows = enrichedFilteredData.length;
-	const rowsPerPageLimit = 'all' === rowsPerPage ? totalRows : Number( rowsPerPage );
+	const rowsPerPageLimit = 'all' === rowsPerPage ? Math.max( 1, totalRows ) : Number( rowsPerPage );
 	const totalPages = Math.max( 1, Math.ceil( totalRows / rowsPerPageLimit ) );
+
+	// Deleting the only row on the last page leaves that page empty.
+	useEffect( () => {
+		setCurrentPage( ( page ) => Math.min( page, totalPages ) );
+	}, [ totalPages ]);
 
 	const activeGroupByColumns = useMemo( () => {
 		return activeColumns.filter( ( col ) => columnsOptions[col]?.group_by );
@@ -1451,7 +1516,7 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 
 			const baseProps = {
 				keyField: 'id',
-				className: 'burst-data-table',
+				className: showDeleteTerm ? 'burst-data-table burst-row-actions' : 'burst-data-table',
 				columns: enhancedColumnsData,
 				data: paginatedData,
 				sortServer: true,
@@ -1504,12 +1569,18 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 			isInOverlay,
 			isPro,
 			selectedConfig,
-			activeColumns
+			activeColumns,
+			showDeleteTerm
 		]
 	);
 
 	const navigate = useNavigate();
 	const location = useRouterState({ select: ( s ) => s.location });
+	const { deleteFilter } = useFilters();
+
+	const handleShowAllCampaigns = useCallback( () => {
+		deleteFilter( 'utm_campaign' );
+	}, [ deleteFilter ]);
 
 	/**
 	 * Open this datatable in the fullscreen overlay.
@@ -1643,6 +1714,17 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 									onExtraSectionChange={handleParamVariationsToggle}
 								/>
 							</div>
+
+							{ isCampaignBuilderEnabled && (
+								<CampaignLazyErrorBoundary fallback={ null }>
+									<Suspense fallback={ null }>
+										<CampaignsCreateLinkButton
+											activeCampaignFilter={ filters?.utm_campaign || '' }
+											isInOverlay={ isInOverlay }
+										/>
+									</Suspense>
+								</CampaignLazyErrorBoundary>
+							) }
 						</>
 					) : undefined
 				}
@@ -1652,6 +1734,17 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 			</BlockContent>
 			{ 'search_terms' === selectedConfig && isSmartMatchActive && activeColumns.includes( 'ai_match' ) && (
 				<SmartMatchSummary rows={ tableData } />
+			) }
+			{ isCampaignBuilderEnabled && (
+				<CampaignLazyErrorBoundary fallback={ null }>
+					<Suspense fallback={ null }>
+						<CampaignsBlockFooterNotice
+							createdCount={ Number( campaignLinksMeta?.created_total_count ?? 0 ) }
+							activeCampaignFilter={ filters?.utm_campaign || '' }
+							onShowAllCampaigns={ handleShowAllCampaigns }
+						/>
+					</Suspense>
+				</CampaignLazyErrorBoundary>
 			) }
 			{ 0 < totalRows && (
 				<BlockFooter className={`border-t border-gray-200 gap-4 ${ ! isInOverlay ? 'justify-center' : '' }`}>

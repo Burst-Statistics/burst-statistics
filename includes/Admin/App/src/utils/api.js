@@ -4,6 +4,7 @@ import { __ } from '@wordpress/i18n';
 //we have to use a relative path here, as api.js is also used by Dashboard_Widget.
 import { toast } from './toast';
 import { siteUrl } from './siteUrl';
+import { isTourActive } from './isTourActive';
 
 if ( burst_settings.is_mainwp && burst_settings.root ) {
 	apiFetch.use.bind( apiFetch );
@@ -37,16 +38,6 @@ if ( burst_settings.is_mainwp && burst_settings.root ) {
 
 	burst_settings.rest_url = burst_settings.root;
 }
-
-const isTourActive = () => {
-	if ( 'undefined' === typeof window ) {
-		return false;
-	}
-	if ( 'function' === typeof window.__burst_is_tour_active ) {
-		return window.__burst_is_tour_active();
-	}
-	return new URLSearchParams( window.location.search ).has( 'tour' );
-};
 
 const usesPlainPermalinks = () => {
 	return -1 !== burst_settings.rest_url.indexOf( '?' );
@@ -247,7 +238,8 @@ const makeRequest = (
     path,
     method = 'GET',
     data = {},
-    requireRequestSuccess = true
+    requireRequestSuccess = true,
+    fetchOptions = {}
 ) => {
 	const requestKey = getRequestDedupKey( method, path );
 
@@ -260,7 +252,7 @@ const makeRequest = (
 
 	const requestContext = createAbortableRequest( method, path );
 	const auth = getRequestAuth();
-	const args = { path, method, signal: requestContext.signal };
+	const args = { ...fetchOptions, path, method, signal: requestContext.signal };
 
 	args.headers = withRequestHeaders( args.headers, auth );
 
@@ -360,7 +352,19 @@ const withAjaxAction = ( url, action ) => {
 	return `${url}${separator}action=${action}`;
 };
 
+const CAMPAIGN_FALLBACK_ROUTES = [
+	[ '/campaign-links/save', 'burst_campaign_links_fallback_save' ],
+	[ '/campaign-links/delete', 'burst_campaign_links_fallback_delete' ]
+];
+
 const getAjaxFallbackUrl = ( method, path ) => {
+	if ( 'POST' === method ) {
+		const matched = CAMPAIGN_FALLBACK_ROUTES.find( ([ segment ]) => path.includes( segment ) );
+		if ( matched ) {
+			return withAjaxAction( siteUrl( 'ajax' ), matched[1]);
+		}
+	}
+
 	const action =
 		'POST' === method || isDoActionFallbackPath( path ) ?
 			'burst_rest_api_fallback_do_action' :
@@ -403,13 +407,16 @@ const ajaxRequest = async(
 
 		if ( ! response.ok ) {
 			const responseText = await response.text();
-
-			generateError(
-				`AJAX request failed: ${response.status} ${response.statusText}`
-			);
+			let parsedMessage = '';
+			try {
+				const parsedError = JSON.parse( responseText );
+				parsedMessage = parsedError?.data?.message || '';
+			} catch {
+				parsedMessage = '';
+			}
 
 			throw new Error(
-				`AJAX request failed: ${response.status} ${response.statusText}. Response: ${responseText}`
+				parsedMessage || `AJAX request failed: ${response.status} ${response.statusText}. Response: ${responseText}`
 			);
 		}
 
@@ -420,14 +427,18 @@ const ajaxRequest = async(
 			! Object.prototype.hasOwnProperty.call(
 				responseData.data,
 				'request_success'
-			)
+			) ||
+			true !== responseData.data.request_success ||
+			( responseData.status && 400 <= responseData.status )
 		) {
 
 			// Log for automated fallback test. Do not remove.
 			console.log( 'Ajax fallback request failed.' );
 
 			throw new Error(
-				`AJAX response validation failed. Response: ${JSON.stringify( responseData )}`
+				responseData?.data?.message ?
+					String( responseData.data.message ) :
+					`AJAX response validation failed. Response: ${JSON.stringify( responseData )}`
 			);
 		}
 
@@ -483,6 +494,9 @@ export const setGoals = ( data ) => {
 export const getGoals = () =>
 	makeRequest( 'burst/v1/goals/get' + glue() + getNonce() );
 
+export const getHooks = ( search = '' ) =>
+	makeRequest( `burst/v1/goals/hooks${glue()}${getNonce()}&search=${encodeURIComponent( search )}` );
+
 export const deleteGoal = ( id ) =>
 	makeRequest( 'burst/v1/goals/delete' + glue() + getNonce(), 'POST', {
 		id
@@ -496,11 +510,19 @@ export const addPredefinedGoal = ( id ) =>
 
 export const getBlock = ( block ) => makeRequest( 'burst/v1/block/' + block + glue() + getNonce() );
 
-export const doAction = ( action, data = {}) =>
+/**
+ * Perform an action that changes data via the do_action endpoint.
+ *
+ * @param {string} action       - The action name.
+ * @param {Object} data         - Data for the action handler.
+ * @param {Object} fetchOptions - Extra fetch options, such as keepalive.
+ * @return {Promise<any>} The response data; its shape depends on the action.
+ */
+export const doAction = ( action, data = {}, fetchOptions = {}) =>
 	makeRequest( `burst/v1/do_action/${action}`, 'POST', {
 		action_data: data,
 		should_load_ecommerce: burst_settings.shouldLoadEcommerce || false
-	}).then( ( response ) => {
+	}, true, fetchOptions ).then( ( response ) => {
 		if ( ! response ) {
 			return [];
 		}
@@ -787,7 +809,8 @@ export const getChatStatus = () => doAction( 'chat_status' );
 
 export const getAvailableModels = () => doAction( 'chat_models' );
 
-export { getLocalStorage, setLocalStorage, removeLocalStorage } from './storage';
+export { makeRequest, glue, getNonce };
+export { getLocalStorage, setLocalStorage } from './storage';
 
 
 export const getJsonData = async( path ) => {

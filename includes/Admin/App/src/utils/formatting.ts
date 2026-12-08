@@ -1,5 +1,6 @@
 import { dateI18n, getSettings } from '@wordpress/date';
 import countryContinentsMap from './countryContinents';
+import { formatNumber } from './numberFormat';
 import {
 	addDays,
 	addMonths,
@@ -513,43 +514,6 @@ function formatTime( timeInMilliSeconds: number | string = 0 ): string {
 	}
 
 	return [ hours, minutes, remainingSeconds ].map( zeroPad ).join( ':' );
-}
-
-/**
- * Formats a number with locale-aware grouping.
- *
- * @param value    - The number to format.
- * @param decimals - The number of decimal places to use.
- * @param compact  - When true (default), uses compact notation (e.g. 1.2K). When false, shows the full value.
- * @return The formatted number.
- */
-// fallow-ignore-next-line complexity
-function formatNumber( value: number | string, decimals: number = 1, compact: boolean = true ): string {
-	let numeric = Number( value );
-	if ( isNaN( numeric ) ) {
-		numeric = 0;
-	}
-
-	// If value is smaller than 1000, return the number without decimals (compact mode only).
-	let fractionDigits = decimals;
-	if ( compact && 1000 > numeric ) {
-		fractionDigits = 0;
-	}
-	if ( ! compact && Number.isInteger( numeric ) ) {
-		fractionDigits = 0;
-	}
-
-	const options: Intl.NumberFormatOptions = {
-		style: 'decimal',
-		maximumFractionDigits: fractionDigits
-	};
-
-	if ( compact ) {
-		options.notation = 'compact';
-		options.compactDisplay = 'short';
-	}
-
-	return new Intl.NumberFormat( getLocale(), options ).format( numeric );
 }
 
 /**

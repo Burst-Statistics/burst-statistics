@@ -6,6 +6,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+use Burst\Admin\Abilities_Api\Abilities_Api;
 use Burst\Admin\Admin_Options;
 use Burst\Admin\Database\Query;
 use Burst\Admin\Database\Query_Executor;
@@ -16,6 +17,7 @@ use Burst\Admin\Search_Console\State_Store;
 use Burst\Admin\Search_Console\Token_Store;
 use Burst\Admin\Statistics\Green_Hosting;
 use Burst\Admin\Traffic_Peak;
+use Burst\Admin\Uptime\Uptime;
 use Burst\Frontend\Tracking\High_Traffic_Buffer;
 use Burst\Traits\Database_Helper;
 use Burst\Traits\Helper;
@@ -77,6 +79,11 @@ class Features_Data extends Data_Collector {
 			$this->get_search_console_usage(),
 			$this->get_buffer_usage(),
 			$this->get_custom_event_usage(),
+			( new Uptime() )->get_usage_state(),
+			$this->get_search_usage(),
+			$this->get_content_ideas_usage(),
+			$this->get_integration_usage(),
+			$this->get_goal_health_usage(),
 			$this->get_data_management_usage(),
 			$this->get_anomaly_counts(),
 			$this->get_health_state(),
@@ -225,6 +232,98 @@ class Features_Data extends Data_Collector {
 		return [
 			'custom_events_count'      => (int) ( $row['events'] ?? 0 ),
 			'custom_event_names_count' => (int) ( $row['names'] ?? 0 ),
+		];
+	}
+
+	/**
+	 * Whether WordPress searches are tracked, and how many were tracked in the period.
+	 *
+	 * @return array<string, bool|int> The count is left out when it did not
+	 *                                 finish, so a missing count is not reported as zero.
+	 */
+	private function get_search_usage(): array {
+		$usage = [ 'track_search' => $this->get_option_bool( 'track_search', true ) ];
+
+		if ( ! $this->table_exists( 'burst_statistics_searches' ) ) {
+			$usage['site_searches_count'] = 0;
+			return $usage;
+		}
+
+		$query = Query::create()
+			->select( [ 'COUNT(*) AS searches' ] )
+			->from( 'burst_statistics_searches' )
+			->where_between( 'created', $this->capture_data_from, $this->capture_data_to, '%d' );
+		$sql   = $this->add_query_timeout_hint( $query->prepare_sql(), $this->resolve_query_timeout_ms( 'burst_query_timeout_ms', 'burst_query_timeout_ms_background' ) );
+
+		// The usage data is sent once per interval, so a cached result has no reader.
+		$executor = Query_Executor::create()
+			->fingerprint( 'data_sharing_site_searches' )
+			->cache_ttl( 0 );
+		$count    = $executor->run( $sql, 'get_var' );
+
+		if ( ! is_numeric( $count ) || $executor->timed_out || $executor->failed ) {
+			return $usage;
+		}
+
+		$usage['site_searches_count'] = (int) $count;
+		return $usage;
+	}
+
+	/**
+	 * Whether Content Ideas can run and was used in the period.
+	 *
+	 * Content Ideas is a Pro feature, so Pro answers through the filter and
+	 * free reports it as unused. Only the keys of the defaults pass, each with
+	 * the type of its default: the endpoint rejects a payload with an unknown key.
+	 *
+	 * @return array<string, bool|int>
+	 */
+	private function get_content_ideas_usage(): array {
+		$availability = Abilities_Api::get_ai_client_availability();
+		$defaults     = [
+			'content_ideas_generated'       => false,
+			'content_draft_requested'       => false,
+			'content_ideas_min_searches'    => 0,
+			'content_ideas_blocklist_terms' => 0,
+		];
+
+		$usage = apply_filters( 'burst_data_sharing_content_ideas_usage', $defaults, $this->capture_data_from, $this->capture_data_to );
+		$usage = is_array( $usage ) ? array_intersect_key( $usage, $defaults ) + $defaults : $defaults;
+
+		foreach ( $defaults as $key => $default ) {
+			$usage[ $key ] = is_bool( $default ) ? (bool) $usage[ $key ] : max( 0, (int) $usage[ $key ] );
+		}
+
+		// Content Ideas and the AI assistant need a configured AI provider.
+		$usage['ai_client_ready'] = ! empty( $availability['enabled'] );
+
+		return $usage;
+	}
+
+	/**
+	 * Whether an integration that needs a second step is connected, not only switched on.
+	 *
+	 * @return array<string, bool>
+	 */
+	private function get_integration_usage(): array {
+		return [
+			// Stored on the first signed request from a MainWP dashboard; the address itself is not shared.
+			'mainwp_dashboard_paired' => '' !== (string) get_option( 'burst_mainwp_dashboard_url', '' ),
+		];
+	}
+
+	/**
+	 * Whether the "goal stopped counting" task is open, and how many goals the user put aside.
+	 *
+	 * @return array<string, bool|int>
+	 */
+	private function get_goal_health_usage(): array {
+		$tasks = \Burst\burst_loader()->admin->tasks ?? null;
+
+		return [
+			// The task list, not the stored goal: a dismissal leaves the goal stored until the next task check.
+			'goal_not_counting'           => null !== $tasks && $tasks->has_task( 'goal_not_counting' ),
+			'goal_not_counting_dismissed' => $this->count_admin_option_list( Admin_Option_Category::CORE, 'goal_not_counting_dismissed' ),
 		];
 	}
 

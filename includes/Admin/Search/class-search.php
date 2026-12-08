@@ -21,7 +21,7 @@ class Search {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	/**
 	 * Times SmartMatch must have shown a suggestion before its click rate says anything about the match.
@@ -34,13 +34,28 @@ class Search {
 	public const WEAK_MATCH_CLICK_RATE = 20;
 
 	/**
+	 * Most search terms one delete request may name.
+	 */
+	public const MAX_TERMS_PER_DELETE = 100;
+
+	/**
+	 * Rows removed per DELETE, so a popular term does not hold locks on a table the tracker writes to.
+	 */
+	private const DELETE_BATCH_SIZE = 5000;
+
+	/**
+	 * Object cache group that holds the version mixed into the search result cache keys.
+	 */
+	private const CACHE_VERSION_GROUP = 'burst_search_terms';
+
+	/**
 	 * Register install hooks
 	 */
 	public function init(): void {
 		add_action( 'burst_install_tables', [ $this, 'install_searches_table' ], 10 );
 		add_action( 'burst_install_tables', [ $this, 'install_statistics_searches_table' ], 10 );
 		add_action( 'burst_monthly', [ $this, 'cleanup_single_occurrence_searches' ] );
-		add_action( 'burst_daily', [ $this, 'cleanup_pending_searches' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_filter( 'burst_get_data', [ $this, 'get_search_terms_data' ], 10, 3 );
 		add_filter( 'burst_datatable_config', [ $this, 'register_search_terms_datatable' ] );
 		add_filter( 'burst_datatable_id_tab_map', [ $this, 'register_search_terms_tab_mapping' ] );
@@ -48,6 +63,7 @@ class Search {
 		add_filter( 'burst_get_data', [ $this, 'get_search_term_suggestions_data' ], 10, 3 );
 		add_filter( 'burst_get_data_request_args', [ $this, 'add_search_term_arg' ], 10, 3 );
 		add_filter( 'burst_endpoint_tab_map', [ $this, 'register_search_term_suggestions_tab_mapping' ] );
+		add_filter( 'burst_do_action', [ $this, 'handle_do_action' ], 10, 3 );
 	}
 
 	/**
@@ -103,6 +119,101 @@ class Search {
 	public function register_search_term_suggestions_tab_mapping( array $map ): array {
 		$map['data/search_term_suggestions'] = 'engagement';
 		return $map;
+	}
+
+	/**
+	 * Delete the search terms named in a `delete_search_terms` action.
+	 *
+	 * Runs behind App::do_action(), which checks the nonce and the capability
+	 * from App::get_action_capabilities(). A request with a malformed term is
+	 * refused as a whole, so nothing is deleted that the caller did not name.
+	 *
+	 * @param array  $output Output of earlier handlers.
+	 * @param string $action Requested action.
+	 * @param array  $data   Action data with a `terms` list.
+	 * @return array `deleted` for this action: true when all terms are gone, otherwise the unchanged output.
+	 */
+	public function handle_do_action( array $output, string $action, array $data ): array {
+		if ( 'delete_search_terms' !== $action ) {
+			return $output;
+		}
+
+		if ( ! $this->user_can_manage() ) {
+			return [ 'deleted' => false ];
+		}
+
+		$terms = $this->validate_terms( $data['terms'] ?? null );
+		if ( empty( $terms ) ) {
+			return [ 'deleted' => false ];
+		}
+
+		$deleted = true;
+		foreach ( $terms as $term ) {
+			$deleted = $this->delete_search_term( $term ) && $deleted;
+		}
+
+		return [ 'deleted' => $deleted ];
+	}
+
+	/**
+	 * Check the list of terms to delete.
+	 *
+	 * Terms are matched exactly against the stored text, so they are not
+	 * sanitized again: that could turn one stored term into another.
+	 *
+	 * @param mixed $terms Value from the request; mixed because its type is checked here.
+	 * @return string[] The terms, or an empty list when the value is not a list of valid terms.
+	 */
+	private function validate_terms( mixed $terms ): array {
+		if ( ! is_array( $terms ) || count( $terms ) > self::MAX_TERMS_PER_DELETE ) {
+			return [];
+		}
+
+		foreach ( $terms as $term ) {
+			if ( ! is_string( $term ) || '' === $term || mb_strlen( $term ) > 191 || wp_check_invalid_utf8( $term ) !== $term ) {
+				return [];
+			}
+		}
+
+		return array_values( $terms );
+	}
+
+	/**
+	 * Delete a search term with every search recorded for it, in all periods.
+	 *
+	 * The term goes first: it then disappears from every report at once, and a
+	 * new search for it starts a fresh row. Links left behind by a failed batch
+	 * are removed by cleanup_single_occurrence_searches().
+	 *
+	 * @param string $term The stored term.
+	 * @return bool True when the term is gone, also when it was not stored.
+	 */
+	private function delete_search_term( string $term ): bool {
+		$search_id = $this->get_search_id( $term );
+		if ( 0 === $search_id ) {
+			return true;
+		}
+
+		global $wpdb;
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		if ( false === $wpdb->delete( $wpdb->prefix . 'burst_searches', [ 'ID' => $search_id ], [ '%d' ] ) ) {
+			return false;
+		}
+
+		do {
+			$deleted = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$wpdb->prefix}burst_statistics_searches WHERE search_id = %d LIMIT %d",
+					$search_id,
+					self::DELETE_BATCH_SIZE
+				)
+			);
+		} while ( self::DELETE_BATCH_SIZE === $deleted );
+		// phpcs:enable
+
+		wp_cache_set( 'last_changed', microtime(), self::CACHE_VERSION_GROUP );
+
+		return true;
 	}
 
 	/**
@@ -596,6 +707,8 @@ class Search {
 			->fingerprint( $fingerprint )
 			->cache_ttl( 30 )
 			->cache_group( 'burst_stats_query_results' )
+			// Deleting a term changes the version, so a deleted term never comes back from the cache.
+			->cache_salt( wp_cache_get_last_changed( self::CACHE_VERSION_GROUP ) )
 			->single_flight( false )
 			->run( $sql, $method, ARRAY_A );
 
@@ -655,6 +768,21 @@ class Search {
 		}
 
 		return $posts;
+	}
+
+	/**
+	 * Register Search daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['cleanup_pending_searches'] = [
+			'callback' => [ $this, 'cleanup_pending_searches' ],
+			'weight'   => 'light',
+			'order'    => 100,
+		];
+		return $jobs;
 	}
 
 	/**

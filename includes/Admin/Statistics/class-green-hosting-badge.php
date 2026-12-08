@@ -31,7 +31,7 @@ class Green_Hosting_Badge {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	public const DOWNLOAD_HOOK = 'burst_green_hosting_badge_download';
 
@@ -48,11 +48,26 @@ class Green_Hosting_Badge {
 	public function init(): void {
 		add_action( 'burst_install_tables', [ $this, 'install_option' ] );
 		add_action( self::DOWNLOAD_HOOK, [ $this, 'download_for_current_status' ] );
-		add_action( 'burst_daily', [ $this, 'validate' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		// The first release with the badge: sites that are already verified
 		// green get their badge without waiting for the next check. Safe on
 		// every later upgrade too, because validate() only acts on a mismatch.
 		add_action( 'burst_upgrade_after', [ $this, 'validate' ] );
+	}
+
+	/**
+	 * Register Green Hosting Badge daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['green_hosting_badge_validate'] = [
+			'callback' => [ $this, 'validate' ],
+			'weight'   => 'light',
+			'order'    => 120,
+		];
+		return $jobs;
 	}
 
 	/**

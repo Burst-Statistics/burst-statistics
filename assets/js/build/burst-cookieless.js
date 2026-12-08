@@ -44,6 +44,23 @@ function burst_consent_api_decides() {
 }
 
 /**
+ * The WP Consent API category tracking depends on.
+ *
+ * Set server side through the burst_consent_category filter. Missing from an
+ * older generated script, which then means statistics as before.
+ *
+ * @returns {string|null} The category, or null before burst.js has set
+ *   burst.options (the early events bootstrap), when it is not known yet.
+ */
+function burst_consent_category() {
+  const options = window.burst?.options;
+  if ( ! options ) {
+    return null;
+  }
+  return options.consent_category || 'statistics';
+}
+
+/**
  * Get tracking consent state via WP Consent API or consent managers.
  * @returns {'yes' | 'no' | 'undecided'}
  */
@@ -68,7 +85,14 @@ function burst_consent_state() {
   if ( ! burst_consent_api_decides() ) {
     return burst_has_opted_out() ? 'no' : 'yes';
   }
-  return wp_has_consent( 'statistics' ) ? 'yes' : 'no';
+  const category = burst_consent_category();
+  // The early bootstrap can't tell which category to ask for yet. It only
+  // drops events on 'no', and events.js checks every queued event again when
+  // it replays them, so 'undecided' loses nothing.
+  if ( ! category ) {
+    return 'undecided';
+  }
+  return wp_has_consent( category ) ? 'yes' : 'no';
 }
 
 /**
@@ -311,10 +335,10 @@ burst.pageWeight = {
   /** Whether a sample has already been handed to a hit. */
   sampled: false,
 
-  /** Measured bytes, or null until the quiet-period snapshot runs. */
-  bytes: null,
+  /** Measured sample in hit format (see readSample()), or null until the quiet-period snapshot runs. */
+  sample: null,
 
-  /** The URL the bytes were measured on. */
+  /** The URL the sample was measured on. */
   url: null,
 
   /**
@@ -351,7 +375,7 @@ burst.pageWeight = {
    * two chances — the exit hit and an SPA navigation flush — and both ask this,
    * so it is spelled once.
    *
-   * The bytes check is a loose != null on purpose: a strict !== null lets
+   * The sample check is a loose != null on purpose: a strict !== null lets
    * undefined through. The exit hit then reports { url: this.url } with the url
    * also undefined, which overwrites location.href and costs that hit its time
    * on page.
@@ -359,7 +383,7 @@ burst.pageWeight = {
    * @returns {boolean}
    */
   hasUndelivered() {
-    return this.isWanted() && this.bytes != null;
+    return this.isWanted() && this.sample != null;
   },
 
   /**
@@ -419,13 +443,13 @@ burst.pageWeight = {
         return;
       }
 
-      // Snapshot page weight and URL at the quiet moment; delivery happens with
+      // Snapshot page weight, timing and URL at the quiet moment; delivery happens with
       // the exit hit, so no extra request is needed. Use currentUrl instead of
       // location.href so URL changes via pushState/replaceState don't associate
       // bytes measured for the original pageview with the new URL.
-      const bytes = this.readBytes();
-      if (bytes !== null) {
-        this.bytes = bytes;
+      const sample = this.readSample();
+      if (sample !== null) {
+        this.sample = sample;
         this.url = burst.tracking.currentUrl;
         // A sample can arrive after an exit hit has already gone out: a tab
         // opened in the background is hidden from the start, so its exit hit
@@ -462,25 +486,39 @@ burst.pageWeight = {
   },
 
   /**
-   * Read initial page weight (navigation + resource transfer sizes) now. Returns
-   * null when Resource Timing has no navigation entry to anchor the measurement.
-   * Called for the quiet-period snapshot.
+   * Read the sample in the format the hit sends it: the initial page weight
+   * (navigation + resource transfer sizes) and, when known, the load time and
+   * TTFB. Building it once in hit format keeps the tracker within its weight
+   * budget. Returns null when Resource Timing has no navigation entry to anchor
+   * the measurement. Called for the quiet-period snapshot.
    *
-   * @returns {number|null}
+   * @returns {{page_weight_bytes: number, page_load_ms?: number, page_ttfb_ms?: number}|null}
    */
-  readBytes() {
-    const nav = performance.getEntriesByType('navigation')[0];
+  readSample() {
+    const nav = performance?.getEntriesByType?.('navigation')?.[0];
     if (!nav) return null;
 
-    return nav.transferSize +
-      performance.getEntriesByType('resource')
-        .reduce((total, resource) => total + (resource.transferSize || 0), 0);
+    const activation = nav.activationStart || 0;
+    const loadMs = Math.round((nav.loadEventEnd || 0) - activation);
+    const ttfbMs = Math.round((nav.responseStart || 0) - activation);
+    const sample = {
+      page_weight_bytes: nav.transferSize + performance.getEntriesByType('resource')
+        .reduce((total, resource) => total + (resource.transferSize || 0), 0),
+    };
+
+    if (loadMs > 0) {
+      sample.page_load_ms = loadMs;
+      if (ttfbMs > 0) {
+        sample.page_ttfb_ms = ttfbMs;
+      }
+    }
+    return sample;
   },
 
   /**
    * Hand the undelivered sample to the hit being sent, once.
    *
-   * @returns {{page_weight_bytes?: number}} The hit data to merge in.
+   * @returns {{page_weight_bytes?: number, page_load_ms?: number, page_ttfb_ms?: number}} The hit data to merge in.
    */
   takeSample() {
     // Only the quiet-period snapshot is trusted: it captures initial page weight
@@ -493,10 +531,7 @@ burst.pageWeight = {
     }
 
     this.sampled = true;
-
-    return {
-      page_weight_bytes: this.bytes
-    };
+    return this.sample;
   },
 
   /**
@@ -505,7 +540,7 @@ burst.pageWeight = {
    */
   reset() {
     this.eligible = false;
-    this.bytes = null;
+    this.sample = null;
     this.url = null;
   },
 };
@@ -578,7 +613,7 @@ burst.getGoalsData = function () {
  * @property {Object} pageWeight
  * @property {boolean} pageWeight.eligible
  * @property {boolean} pageWeight.sampled
- * @property {number|null} pageWeight.bytes
+ * @property {{page_weight_bytes: number, page_load_ms?: number, page_ttfb_ms?: number}|null} pageWeight.sample
  * @property {string|null} pageWeight.url
  * @property {Object} goals
  * @property {number[]} goals.completed
@@ -648,11 +683,16 @@ const burst_get_cookie = name => {
 };
 /**
  * Set a cookie
+ *
+ * Writes nothing for a visitor who is not tracked: without consent, or when
+ * the site honors Do Not Track / Global Privacy Control and the browser sends
+ * it. Every Burst cookie write passes here, including the one a consent tool
+ * triggers with the burst_enable_cookies event, which skips the hit path.
  * @param name
  * @param value
  */
 const burst_set_cookie = (name, value) => {
-  if (!burst_has_tracking_consent() || !value) return;
+  if (!burst_has_tracking_consent() || burst_is_do_not_track() || !value) return;
   const path = '/';
   let domain = '';
   let secure = location.protocol === 'https:' ? ';secure' : '';
@@ -734,7 +774,13 @@ const burst_fingerprint = () => {
     // apple-pay-sdk.js, which installs it in every browser). Including it gives
     // a buyer a new fingerprint on checkout, so the order is attributed to a
     // different visitor than the cart and the cart is never marked converted.
-    exclude: ['webgl', 'system.applePayVersion'],
+    // speech lists the text-to-speech voices, which Chrome loads in the
+    // background. Until they are ready the list is empty, so the same visitor
+    // got another fingerprint on the first page after a browser start.
+    exclude: ['webgl', 'system.applePayVersion', 'speech'],
+    // ThumbmarkJS logs a sample of visits by default: it posts the fingerprint
+    // and page path to its own server, and runs code it downloads from there.
+    logging: false,
 
     permissions_to_check: [
       'geolocation',
@@ -753,6 +799,8 @@ const burst_fingerprint = () => {
   return tm.get().then(result => {
     let baseFingerprint = result.thumbmark;
 
+    // Leave out navigator.connection.effectiveType: it is a measured speed
+    // estimate, so it can change between two page loads.
     const extraEntropy = [
       // Screen details
       screen.availWidth + 'x' + screen.availHeight,
@@ -776,8 +824,6 @@ const burst_fingerprint = () => {
       // Platform details
       navigator.platform,
       navigator.oscpu || '',
-
-      navigator.connection ? navigator.connection.effectiveType || '' : '',
 
       'ontouchstart' in window ? '1' : '0',
       typeof window.orientation !== 'undefined' ? '1' : '0',
@@ -816,9 +862,22 @@ const burst_get_time_on_page = () => Promise.resolve(burstActiveTimer.take());
  */
 const burst_is_user_agent = () => {
   if (burst.cache.isUserAgent !== null) return burst.cache.isUserAgent;
-  // GoogleOther and Google-InspectionTool render JavaScript but have no "bot" in their user agent.
-  const botPattern = /bot|spider|crawl|slurp|mediapartners|applebot|bing|duckduckgo|yandex|baidu|facebook|twitter|googleother|google-inspectiontool/i;
-  const result = botPattern.test(navigator.userAgent);
+
+  // Headless scrapers often have zero dimensions, empty language lists, or automation flags.
+  const w = window, n = navigator, s = w.screen;
+  if ((s && (!s.width || !s.height)) ||
+      (!w.outerWidth && !w.outerHeight && (w.innerWidth || w.innerHeight)) ||
+      (Array.isArray(n.languages) && !n.languages.length) ||
+      w._phantom || w.__nightmare || w.callPhantom) {
+    burst.cache.isUserAgent = true;
+    return true;
+  }
+
+  // Aggressive commercial crawlers, AI fetchers, search bots, and headless browser scrapers.
+  // Note: Target facebookexternalhit and twitterbot explicitly to preserve in-app mobile browsers.
+  const botPattern = /bot|spider|crawl|slurp|mediapartners|applebot|bing(?:video)?preview|yandex(?!search(?:browser)?\/)|facebookexternalhit|twitterbot|googleother|google-inspectiontool|bytespider|petalbot|ahrefsbot|semrushbot|mj12bot|dotbot|lightpanda|headlesschrome|phantomjs|selenium|puppeteer|playwright|lighthouse|pagespeed|pingdom|uptimerobot|chatgpt|claude-user|perplexity|mistralai/i;
+  // Cubot is a phone brand: take its name out, so only that "bot" is excused.
+  const result = botPattern.test(n.userAgent.replace(/cubot/gi, ' '));
   burst.cache.isUserAgent = result;
   return result;
 };
@@ -840,6 +899,16 @@ const burst_is_do_not_track = () => {
   burst.cache.isDoNotTrack = result;
   return result;
 };
+/**
+ * Whether this visitor must not be tracked.
+ *
+ * In cookie mode that includes a visitor who blocks cookies: a fingerprint is
+ * no substitute for a cookie the visitor refused, and the cookie script does
+ * not contain ThumbmarkJS.
+ * @returns {boolean}
+ */
+const burst_skip_visitor = () => burst_is_user_agent() || burst_is_do_not_track() || !burst_has_tracking_consent() ||
+  (burst.options.privacy_level === 'cookie' && !navigator.cookieEnabled);
 /**
  * Debug is enabled by the localized option (BURST_DEBUG) or at runtime by the
  * auto debug window inline flag, which can override a debug value baked into
@@ -1021,7 +1090,7 @@ async function burst_update_hit(
 	include_page_weight = false,
 ) {
 	await pageIsRendered;
-	if (burst_is_user_agent() || burst_is_do_not_track() || !burst_has_tracking_consent()) {
+	if (burst_skip_visitor()) {
 		burst.events?.clearQueue();
 		return;
 	}
@@ -1042,7 +1111,8 @@ async function burst_update_hit(
 		burst.options.privacy_level === 'private_mode'
 			? Promise.resolve(update_uid ? [false, false] : false)
 			: update_uid
-				? Promise.all([burst_uid(), burst_fingerprint()])
+				// In cookie mode there is no fingerprint to replace with the uid.
+				? Promise.all([burst_uid(), burst.options.privacy_level === 'cookie' ? false : burst_fingerprint()])
 				: burst_use_cookies()
 					? burst_uid()
 					: burst_fingerprint(),
@@ -1080,7 +1150,7 @@ async function burst_track_hit(extraData = {}) {
     burst_update_hit(false, false, extraData);
     return;
   }
-  if (burst_is_user_agent() || burst_is_do_not_track() || !burst_has_tracking_consent()) {
+  if (burst_skip_visitor()) {
     burst.tracking.isInitialHit = true;
     burst.events?.clearQueue();
     return;

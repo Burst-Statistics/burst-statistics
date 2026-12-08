@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
-import { clsx } from 'clsx';
 import {
+	getButtonClasses,
 	getDefinedAriaAttributes,
 	handleButtonActivationKey
 } from '@/components/Inputs/buttonUtils';
@@ -59,40 +59,7 @@ const ButtonInput: React.FC<ButtonInputProps> = ({
 		});
 	};
 
-	const classes = clsx(
-
-		// Base styles for all button variants
-		'rounded transition-all duration-200 min-w-fit',
-
-		// Focus styles (distinct from hover)
-		'focus:outline-hidden focus:ring-2 focus:ring-offset-2',
-
-		// Variant-specific styles
-		{
-		'bg-primary text-text-white hover:bg-primary hover:shadow-ringPrimary focus:ring-primary':
-			'primary' === btnVariant,
-			'bg-blue text-text-white border border-blue-700 hover:bg-wp-blue hover:shadow-ringSecondary focus:ring-blue':
-			'secondary' === btnVariant,
-			'border border-gray-400 bg-gray-100 text-text-gray hover:bg-gray-200 hover:text-gray hover:shadow-ringNeutral focus:ring-gray-400':
-			'tertiary' === btnVariant,
-			'bg-red text-text-white hover:bg-red hover:shadow-ringDanger focus:ring-red':
-			'danger' === btnVariant
-		},
-
-		// Size-specific styles
-		{
-			'py-0.5 px-3 text-sm font-normal': 'sm' === size, // Small: Reduced padding and smaller text
-			'py-1 px-4 text-base font-medium': 'md' === size, // Medium (default): Standard padding and text size
-			'py-3 px-8 text-lg font-semibold': 'lg' === size // Large: Increased padding and larger, bolder text
-		},
-
-		// Disabled styles
-		{
-			'opacity-50 cursor-not-allowed focus:ring-0 focus:ring-offset-0':
-				disabled
-		},
-		className
-	);
+	const classes = getButtonClasses({ btnVariant, size, disabled, className });
 
 	// Build ARIA attributes, filtering out undefined values
 	const ariaAttributes = getDefinedAriaAttributes({

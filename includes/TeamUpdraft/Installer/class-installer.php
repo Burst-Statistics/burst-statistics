@@ -1,6 +1,8 @@
 <?php
 namespace Burst\TeamUpdraft\Installer;
 
+use Burst\Admin\Abilities_Api\Abilities_Api;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -145,7 +147,7 @@ class Installer {
 			}
 
 			foreach ( $plugin['conditions'] as $condition_type => $condition_value ) {
-				if ( $condition_type === 'plugin' && ! defined( $condition_value ) ) {
+				if ( ! $this->is_condition_met( $condition_type, $condition_value ) ) {
 					unset( $plugins[ $index ] );
 					// Skip to the next plugin.
 					continue 2;
@@ -197,6 +199,31 @@ class Installer {
 		$plugins = array_values( $plugins );
 
 		return $plugins;
+	}
+
+	/**
+	 * Whether a condition from plugins.json holds on this site.
+	 *
+	 * "plugin" names a constant the required plugin defines. "ai_provider"
+	 * requires an AI provider plugin registered with the WordPress AI client;
+	 * the WordPress AI plugin itself is not needed. An unknown type fails, so
+	 * a suggestion is never shown on a condition this version cannot check.
+	 *
+	 * @param string      $condition_type  Condition key from plugins.json.
+	 * @param string|bool $condition_value Condition value from plugins.json: a constant name, or true.
+	 * @return bool True when the condition is met.
+	 */
+	private function is_condition_met( string $condition_type, string|bool $condition_value ): bool {
+		if ( 'plugin' === $condition_type ) {
+			return is_string( $condition_value ) && defined( $condition_value );
+		}
+
+		if ( 'ai_provider' === $condition_type && true === $condition_value ) {
+			$ai_availability = Abilities_Api::get_ai_client_availability();
+			return ! empty( $ai_availability['ai_provider_active'] );
+		}
+
+		return false;
 	}
 
 	/**

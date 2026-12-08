@@ -22,6 +22,11 @@ final class Admin_Option_Category {
 	public const QUICK_WINS     = 'quick_wins';
 	public const ANOMALY        = 'anomaly';
 	public const AI_CRAWLER     = 'ai_crawler';
+	// Cached literal hook names scanned from active plugins and the active theme (admin-only).
+	public const SCANNED_HOOKS = 'scanned_hooks';
+	// Orders waiting for their visit to leave the high-traffic buffer: one key
+	// per order, written at checkout, so it stays out of CORE.
+	public const PENDING_ORDERS = 'pending_orders';
 
 	/** All categories. */
 	public const ALL = [
@@ -34,6 +39,8 @@ final class Admin_Option_Category {
 		self::QUICK_WINS,
 		self::ANOMALY,
 		self::AI_CRAWLER,
+		self::SCANNED_HOOKS,
+		self::PENDING_ORDERS,
 	];
 
 	/**

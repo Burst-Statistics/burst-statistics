@@ -605,7 +605,8 @@ const transformDataTableData = ( response, columnOptions ) => {
 
 		return {
 			columns: response.columns.map( column => transformColumn( column, columnOptions ) ),
-			data: [ ...response.data ]
+			data: [ ...response.data ],
+			...( response.campaign_links_meta ? { campaignLinksMeta: response.campaign_links_meta } : {})
 		};
 	} catch ( error ) {
 		console.error( 'Data transformation error:', error );

@@ -59,6 +59,20 @@
 			: !! window.burst?.options?.consent_api_active;
 
 	/**
+	 * The WP Consent API category the tracker asks consent for.
+	 *
+	 * Rendered on the button from the same filter the tracker's options come
+	 * from. Not read from burst.options: the tracker can load after this
+	 * script, or not at all on a page excluded from tracking, and the consent
+	 * cookie the button writes applies to the whole site. The fallback covers
+	 * a page cached before the attribute existed.
+	 *
+	 * @return {string} The consent category.
+	 */
+	const consentCategory = () => document.querySelector( '.burst-opt-out__button' )?.dataset.consentCategory
+		|| 'statistics';
+
+	/**
 	 * Whether this visitor is currently opted out of tracking.
 	 *
 	 * @return {boolean} True when tracking is off for this visitor.
@@ -66,7 +80,7 @@
 	const isOptedOut = () => {
 		if ( apiOwnsConsent() ) {
 			return 'function' !== typeof window.wp_has_consent
-				|| ! window.wp_has_consent( 'statistics' );
+				|| ! window.wp_has_consent( consentCategory() );
 		}
 		// The tracker's own test, so the button can never read the cookie
 		// differently than the code that acts on it. It is a global of the
@@ -132,7 +146,7 @@
 		}
 
 		if ( apiOwns ) {
-			window.wp_set_consent( 'statistics', optedOut ? 'allow' : 'deny' );
+			window.wp_set_consent( consentCategory(), optedOut ? 'allow' : 'deny' );
 		} else {
 			writeCookie( CONSENT_COOKIE, optedOut ? 'yes' : 'no' );
 			document.dispatchEvent( new CustomEvent( 'burst_consent_changed' ) );
