@@ -58,7 +58,7 @@ const setArchiveSettings = async ( page, action, months ) => {
  */
 const executeBurstDailyCron = async () => {
 	console.log( '[Cron] Executing burst_daily...' );
-	await wpCli( 'cron event run burst_daily' );
+	await wpCli( 'burst run_daily' );
 	console.log( '[Cron] Completed burst_daily' );
 };
 
