@@ -302,7 +302,7 @@ We value your feedback. You can [submit a support request on the WordPress forum
 
 == Change log ==
 = 3.7.7 =
-* December 15th 2026
+* December 8th 2026
 * New: create campaign links with UTM tags in Burst and copy them. The visits show up under Campaigns.
 * New: on WordPress Multisite, a network overview shows the sites of your network in one place, with their trends and health checks.
 * New: when you create a goal on a hook, Burst suggests hooks it finds in your active plugins and theme.
