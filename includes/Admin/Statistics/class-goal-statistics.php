@@ -25,7 +25,7 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 		 *
 		 * @var string
 		 */
-		public const BUILD = '3.7.6';
+		public const BUILD = '3.7.7';
 
 		/**
 		 * A goal without conversions for this long, while its page gets visitors, is not counting.

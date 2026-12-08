@@ -41,7 +41,7 @@ class Visitor_Bitmaps {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	private const SCOPE_SITE = 'site';
 	private const SCOPE_PAGE = 'page';
@@ -139,10 +139,28 @@ class Visitor_Bitmaps {
 	 */
 	public function init(): void {
 		add_action( 'burst_install_tables', [ $this, 'install_bitmaps_table' ], 20 );
-		add_action( 'burst_daily', [ $this, 'run_builder' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_action( 'burst_visitor_bitmaps_iteration', [ $this, 'run_builder' ] );
 		add_action( 'update_option_timezone_string', [ $this, 'reset_store' ] );
 		add_action( 'update_option_gmt_offset', [ $this, 'reset_store' ] );
+	}
+
+	/**
+	 * Register Visitor Bitmaps daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['visitor_bitmaps_builder'] = [
+			'callback'    => [ $this, 'run_builder' ],
+			'weight'      => 'heavy',
+			'order'       => 220,
+			// run_builder() is this chain's own handler and skips while the
+			// burst_bitmaps_building transient is set.
+			'chain_hooks' => [ 'burst_visitor_bitmaps_iteration' ],
+		];
+		return $jobs;
 	}
 
 	/**

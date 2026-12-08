@@ -81,7 +81,7 @@ return [
 		'load_ecommerce_integration' => true,
 		'wporg_slug'                 => 'woocommerce',
 		'php_scripts'                => [
-			'admin_scripts'    => [],
+			'admin_scripts'    => [ 'admin.php' ],
 			'frontend_scripts' => [ 'frontend.php' ],
 		],
 		'goals'                      =>
@@ -149,7 +149,7 @@ return [
 		'load_ecommerce_integration' => true,
 		'wporg_slug'                 => 'easy-digital-downloads',
 		'php_scripts'                => [
-			'admin_scripts'    => [],
+			'admin_scripts'    => [ 'admin.php' ],
 			'frontend_scripts' => [ 'frontend.php' ],
 		],
 		'goals'                      =>
@@ -434,6 +434,7 @@ return [
 		'label'                => 'Gravity Forms',
 		'category'             => 'forms',
 		'status'               => 'tracks_form_submissions',
+		'hook_functions'       => [ 'gf_do_action' ],
 		'php_scripts'          => [
 			'admin_scripts'    => [],
 			'frontend_scripts' => [],
@@ -441,9 +442,9 @@ return [
 		'goals'                =>
 			[
 				[
-					'id'   => 'gform_post_submission',
+					'id'   => 'gform_after_submission',
 					'type' => 'hook',
-					'hook' => 'gform_post_submission',
+					'hook' => 'gform_after_submission',
 				],
 				[
 					'id'       => 'gform_click_submit',

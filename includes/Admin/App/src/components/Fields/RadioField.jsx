@@ -1,4 +1,5 @@
 import FieldWrapper from '@/components/Fields/FieldWrapper';
+import FieldHelpIcon from '@/components/Fields/FieldHelpIcon';
 import RadioFieldOption from '@/components/Fields/RadioFieldOption';
 import { buildControllerFieldProps } from '@/components/Fields/fieldHelpers';
 
@@ -54,7 +55,6 @@ const RadioField = (
 	return (
 		<FieldWrapper
 			label=""
-			help={help}
 			error={error}
 			className={className}
 			inputId={inputId}
@@ -67,8 +67,9 @@ const RadioField = (
 				{( label || contextText ) && (
 					<div className="flex flex-col gap-1">
 						{label && (
-							<span className="text-md font-medium text-text-black">
+							<span className="flex items-center gap-2 text-md font-medium text-text-black">
 								{label}
+								{help && <FieldHelpIcon help={help} />}
 							</span>
 						)}
 						{contextText && (

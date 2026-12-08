@@ -1,6 +1,14 @@
 import { addQueryArgs, safeDecodeURI as wpSafeDecodeURI } from '@wordpress/url';
 
-export const burst_get_website_url = ( url = '/', params = {}) => {
+/**
+ * Build a Burst website link using the calling app's branding context.
+ *
+ * @param {string} url Website path.
+ * @param {Object} params Link query arguments.
+ * @param {{is_pro: boolean|string, burst_version: string, installed_by?: string}} context App branding, defaulting to the per-site dashboard.
+ * @return {string} The website URL with campaign attribution.
+ */
+export const burst_get_website_url = ( url = '/', params = {}, context = burst_settings ) => {
 	const baseUrl = 'https://burst-statistics.com/';
 
 	// Remove leading slash if present
@@ -8,8 +16,8 @@ export const burst_get_website_url = ( url = '/', params = {}) => {
 
 	// Make sure the url ends with a slash
 	url = url.replace( /\/?$/, '/' );
-	const version = burst_settings.is_pro ? 'pro' : 'free';
-	const versionNr = burst_settings.burst_version.replace( /#.*$/, '' );
+	const version = context.is_pro ? 'pro' : 'free';
+	const versionNr = context.burst_version.replace( /#.*$/, '' );
 
 	const defaultParams = {
 		utm_campaign: `burst-${version}-${versionNr}`
@@ -19,9 +27,9 @@ export const burst_get_website_url = ( url = '/', params = {}) => {
 	const { ...cleanParams } = params;
 	const mergedParams = { ...defaultParams, ...cleanParams };
 
-	// Add or override utm_source if burst_settings.installed_by is not empty
-	if ( 0 < burst_settings.installed_by.length ) {
-		mergedParams.utm_source = 'onboarding-' + burst_settings.installed_by;
+	// Add or override utm_source if context.installed_by is not empty
+	if ( context.installed_by && 0 < context.installed_by.length ) {
+		mergedParams.utm_source = 'onboarding-' + context.installed_by;
 	}
 
 	// Use WordPress addQueryArgs utility to handle URL parameters properly

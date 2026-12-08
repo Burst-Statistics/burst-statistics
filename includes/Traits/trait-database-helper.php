@@ -34,6 +34,13 @@ trait Database_Helper {
 	protected static array $uid_id_active_cache = [];
 
 	/**
+	 * Per-request memo for tracking_schema_at_least(), per blog and version.
+	 *
+	 * @var array<int, array<string, bool>>
+	 */
+	protected static array $tracking_schema_cache = [];
+
+	/**
 	 * Uids whose dictionary row was created during THIS request, per blog.
 	 * Written by resolve_uid_id(), read by uid_created_this_request() — the
 	 * tracker derives first_time_visit from it: the dictionary insert IS the
@@ -86,7 +93,7 @@ trait Database_Helper {
 	 * bump-version.sh updates the literal.
 	 */
 	public function database_helper_build(): string {
-		return '3.7.6';
+		return '3.7.7';
 	}
 
 	/**
@@ -529,33 +536,87 @@ trait Database_Helper {
 		if ( '' === $uid ) {
 			return 0;
 		}
-		$blog_id = get_current_blog_id();
-		if ( isset( self::$uid_dictionary_cache[ $blog_id ][ $uid ] ) ) {
-			return self::$uid_dictionary_cache[ $blog_id ][ $uid ];
-		}
-
-		$cache_key = self::uid_id_cache_key( $uid );
-		$found     = false;
-		$cached    = wp_cache_get( $cache_key, 'burst', false, $found );
-		if ( $found && false !== $cached ) {
-			$id = (int) $cached;
-			if ( $id > 0 ) {
-				self::$uid_dictionary_cache[ $blog_id ][ $uid ] = $id;
-				return $id;
-			}
+		$id = $this->get_cached_uid_id( $uid );
+		if ( $id > 0 ) {
+			return $id;
 		}
 
 		$created = false;
 		$id      = $this->resolve_dictionary_id( 'burst_uids', 'uid', $uid, $created );
 		if ( $created && $id > 0 ) {
-			self::$uids_created_this_request[ $blog_id ][ $uid ] = true;
+			self::$uids_created_this_request[ get_current_blog_id() ][ $uid ] = true;
 		}
 
+		$this->cache_uid_id( $uid, $id );
+		return $id;
+	}
+
+	/**
+	 * Read a uid's dictionary id from the per-request memo or the object cache.
+	 *
+	 * Side effect: an id found in the object cache is copied to the memo.
+	 *
+	 * @param string $uid The visitor uid string.
+	 * @return int The cached dictionary ID, or 0 when it is not cached.
+	 */
+	private function get_cached_uid_id( string $uid ): int {
+		$blog_id = get_current_blog_id();
+		if ( isset( self::$uid_dictionary_cache[ $blog_id ][ $uid ] ) ) {
+			return self::$uid_dictionary_cache[ $blog_id ][ $uid ];
+		}
+
+		$id = (int) wp_cache_get( self::uid_id_cache_key( $uid ), 'burst' );
 		if ( $id > 0 ) {
 			self::$uid_dictionary_cache[ $blog_id ][ $uid ] = $id;
-			// Literal TTL (seconds): time constants aren't guaranteed on the SHORTINIT beacon path.
-			wp_cache_set( $cache_key, $id, 'burst', 300 );
 		}
+		return $id;
+	}
+
+	/**
+	 * Store a found dictionary id in the per-request memo and the object cache.
+	 * A 0 is never cached: the tracker may create the row later in the request.
+	 *
+	 * @param string $uid The visitor uid string.
+	 * @param int    $id  The dictionary ID in burst_uids.
+	 */
+	private function cache_uid_id( string $uid, int $id ): void {
+		if ( $id <= 0 ) {
+			return;
+		}
+		self::$uid_dictionary_cache[ get_current_blog_id() ][ $uid ] = $id;
+		// Literal TTL (seconds): time constants aren't guaranteed on the SHORTINIT beacon path.
+		wp_cache_set( self::uid_id_cache_key( $uid ), $id, 'burst', 300 );
+	}
+
+	/**
+	 * Look up a uid's dictionary id in burst_uids without creating the row.
+	 *
+	 * For server-side callers that derive a uid themselves instead of reading
+	 * it from the tracker: resolve_uid_id() would add a row for a visitor the
+	 * tracker never saw, and that row would make their real first hit count as
+	 * a returning visit (see uid_created_this_request()). Shares the per-request
+	 * and object caches with resolve_uid_id(); only found ids are cached, so a
+	 * uid the tracker records later in the request is still found.
+	 *
+	 * @param string $uid The visitor uid string.
+	 * @return int The dictionary ID in burst_uids, or 0 when the uid is unknown.
+	 */
+	protected function find_uid_id( string $uid ): int {
+		if ( '' === $uid ) {
+			return 0;
+		}
+		$id = $this->get_cached_uid_id( $uid );
+		if ( $id > 0 ) {
+			return $id;
+		}
+
+		global $wpdb;
+		$suppress = $wpdb->suppress_errors();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- cached through cache_uid_id().
+		$id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->prefix}burst_uids WHERE uid = %s", $uid ) );
+		$wpdb->suppress_errors( $suppress );
+
+		$this->cache_uid_id( $uid, $id );
 		return $id;
 	}
 
@@ -566,6 +627,56 @@ trait Database_Helper {
 	 */
 	protected function uid_created_this_request( string $uid ): bool {
 		return isset( self::$uids_created_this_request[ get_current_blog_id() ][ $uid ] );
+	}
+
+	/**
+	 * Cut a url-encoded value to fit a varchar column.
+	 *
+	 * $wpdb->insert() refuses the whole row when a value is longer than its
+	 * column, on any sql_mode, so an over-long page path would drop the hit.
+	 * Paths are usually percent-encoded: a non-Latin slug takes six characters
+	 * per letter, so a 32-letter Cyrillic title already passes 191.
+	 *
+	 * A cut value ends in '~' plus 16 hex characters of the full value's
+	 * sha256, so two long paths that share their start (a post and its
+	 * duplicate-titled '-2' twin) keep separate keys; with a bare cut, saving
+	 * one post would re-key the other post's hits to it through the shared
+	 * dictionary row. The prefix backs off from a half %XX escape and a half
+	 * encoded letter, so it still decodes to valid UTF-8. Deterministic, so
+	 * the tracker and canonical_page_path() give the same path the same key.
+	 *
+	 * @param string $value  The url-encoded value, e.g. a page path.
+	 * @param int    $length The column length in characters, more than 17.
+	 * @return string The value, at most $length characters long.
+	 */
+	public static function fit_to_column( string $value, int $length ): string {
+		// Characters, not bytes: a varchar length counts characters, and a
+		// client that sends raw UTF-8 must not get a letter cut in half.
+		if ( mb_strlen( $value, 'UTF-8' ) <= $length ) {
+			return $value;
+		}
+
+		// Hashed lowercased: page_url columns use a case-insensitive collation,
+		// and a browser can send %D0 where get_permalink() gives %d0. Both
+		// forms must keep landing on the same dictionary row.
+		$suffix = '~' . substr( hash( 'sha256', strtolower( $value ) ), 0, 16 );
+		$prefix = mb_substr( $value, 0, max( 0, $length - strlen( $suffix ) ), 'UTF-8' );
+		// A '%' in the last two characters starts an escape that was cut off.
+		$escape_start = strrpos( substr( $prefix, -2 ), '%' );
+		if ( false !== $escape_start ) {
+			$prefix = substr( $prefix, 0, strlen( $prefix ) - 2 + $escape_start );
+		}
+		// Drop a letter that lost its last encoded bytes (%D0 of %D0%9A), at
+		// most three escapes. preg_match with /u checks UTF-8 without
+		// mbstring's mb_check_encoding(), which WordPress does not polyfill.
+		for ( $dropped = 0; $dropped < 3; $dropped++ ) {
+			if ( ! preg_match( '/(?:%[0-9A-Fa-f]{2})+$/', $prefix, $escapes ) || 1 === preg_match( '//u', rawurldecode( $escapes[0] ) ) ) {
+				break;
+			}
+			$prefix = substr( $prefix, 0, -3 );
+		}
+
+		return $prefix . $suffix;
 	}
 
 	/**
@@ -1320,7 +1431,9 @@ trait Database_Helper {
 		if ( ! is_string( $permalink ) || '' !== (string) wp_parse_url( $permalink, PHP_URL_QUERY ) ) {
 			return '';
 		}
-		return (string) wp_parse_url( $permalink, PHP_URL_PATH );
+		// Capped like the tracker caps a hit's path, so a long permalink maps
+		// to the same dictionary row as its hits.
+		return self::fit_to_column( (string) wp_parse_url( $permalink, PHP_URL_PATH ), 191 );
 	}
 
 	/**
@@ -1486,13 +1599,21 @@ trait Database_Helper {
 	 * @param string $version The plugin version whose table init must have run.
 	 */
 	protected function tracking_schema_at_least( string $version ): bool {
-		static $at_least = [];
-		$blog_id         = get_current_blog_id();
-		if ( ! isset( $at_least[ $blog_id ][ $version ] ) ) {
-			$stored                           = (string) get_option( 'burst-current-version', '' );
-			$at_least[ $blog_id ][ $version ] = '' === $stored || version_compare( $stored, $version, '>=' );
+		$blog_id = get_current_blog_id();
+		if ( ! isset( self::$tracking_schema_cache[ $blog_id ][ $version ] ) ) {
+			$stored = (string) get_option( 'burst-current-version', '' );
+
+			self::$tracking_schema_cache[ $blog_id ][ $version ] = '' === $stored || version_compare( $stored, $version, '>=' );
 		}
-		return $at_least[ $blog_id ][ $version ];
+		return self::$tracking_schema_cache[ $blog_id ][ $version ];
+	}
+
+	/**
+	 * Flush the per-request memoization cache for tracking_schema_at_least() on the current blog.
+	 */
+	protected static function flush_tracking_schema_cache(): void {
+		$blog_id = get_current_blog_id();
+		unset( self::$tracking_schema_cache[ $blog_id ] );
 	}
 
 	/**
@@ -1816,6 +1937,34 @@ trait Database_Helper {
 		}
 
 		return $exists;
+	}
+
+	/**
+	 * Check if a table exists, by its full name including the prefix.
+	 *
+	 * For the tables table_exists() cannot answer for: one that is not in
+	 * get_table_list() or one that does not live under $wpdb->prefix, such as a
+	 * table on the network's base prefix. Pass the complete name; the caller
+	 * builds it, so nothing is validated against the allowlist here and the
+	 * name must never come from a request.
+	 *
+	 * The name is escaped with esc_like(): `_` is a LIKE wildcard, and every
+	 * Burst table name contains one, so an unescaped pattern can match another
+	 * table and return it instead.
+	 *
+	 * The result is not cached, unlike table_exists(): this answers install and
+	 * cleanup paths that run a handful of times per request, not a hot path.
+	 *
+	 * @param string $prefixed_table Table name including the prefix.
+	 * @return bool True when the table exists.
+	 */
+	protected function prefixed_table_exists( string $prefixed_table ): bool {
+		global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- SHOW TABLES is a metadata check, and the result is deliberately not cached.
+		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $prefixed_table ) ) );
+
+		return (string) $found === $prefixed_table;
 	}
 
 	/**

@@ -3,6 +3,7 @@ namespace Burst\Frontend;
 
 use Burst\Admin\Statistics\Statistics_Query;
 use Burst\Traits\Helper;
+use Burst\Traits\Lookup_Table_Names;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -20,6 +21,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Frontend_Statistics {
 	use Helper;
+	use Lookup_Table_Names;
 
 	/**
 	 * Constructor to initialize class properties
@@ -259,53 +261,6 @@ class Frontend_Statistics {
 		}
 
 		return (int) $id;
-	}
-
-	/**
-	 * Get lookup table name by ID
-	 *
-	 * @param string $item The item type (device, browser, platform).
-	 * @param int    $id   The ID to look up.
-	 * @return string The name from the lookup table, or empty string if not found.
-	 */
-	private function get_lookup_table_name_by_id( string $item, int $id ): string {
-		if ( $id === 0 ) {
-			return '';
-		}
-
-		// Validate item type.
-		$allowed_items = [ 'device', 'browser', 'platform' ];
-		if ( ! in_array( $item, $allowed_items, true ) ) {
-			return '';
-		}
-
-		// Try to get from cache first.
-		$cache_key = 'burst_' . $item . '_' . $id;
-		$name      = wp_cache_get( $cache_key, 'burst' );
-
-		if ( false === $name ) {
-			global $wpdb;
-			$table_name = $wpdb->prefix . 'burst_' . $item . 's';
-
-			// Execute query with error handling.
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name built from predefined array.
-			$name = $wpdb->get_var( $wpdb->prepare( "SELECT name FROM {$table_name} WHERE ID = %s LIMIT 1", $id ) );
-
-			// Check for database errors.
-			if ( $wpdb->last_error ) {
-				// Log the error for debugging.
-				self::error_log( 'DB Error in get_lookup_table_name_by_id(): ' . $wpdb->last_error );
-				// Return safe default.
-				return '';
-			}
-
-			$name = $name ? (string) $name : '';
-
-			// Cache the result.
-			wp_cache_set( $cache_key, $name, 'burst' );
-		}
-
-		return (string) $name;
 	}
 
 	/**

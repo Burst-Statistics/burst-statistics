@@ -5,6 +5,7 @@ use Burst\Admin\Statistics\Query_Shapes\Session_Grain_Shape;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Database_Helper;
 use Burst\Traits\Helper;
+use Burst\Traits\Lookup_Table_Names;
 use Burst\Traits\Sanitize;
 
 defined( 'ABSPATH' ) || die();
@@ -13,9 +14,8 @@ class Statistics_Data {
 	use Helper;
 	use Admin_Helper;
 	use Database_Helper;
+	use Lookup_Table_Names;
 	use Sanitize;
-
-	private array $look_up_table_names = [];
 
 	/**
 	 * Get live traffic data for the dashboard, an array of currently active URLs.
@@ -1261,34 +1261,6 @@ class Statistics_Data {
 	public function calculate_uplift( float $original_value, float $new_value ): int {
 		$increase = $original_value - $new_value;
 		return (int) $this->calculate_ratio( (int) $increase, (int) $new_value );
-	}
-
-	/**
-	 * Get Name from lookup table
-	 */
-	public function get_lookup_table_name_by_id( string $item, int $id ): string {
-		if ( $id === 0 ) {
-			return '';
-		}
-
-		$possible_items = [ 'browser', 'browser_version', 'platform', 'device' ];
-		if ( ! in_array( $item, $possible_items, true ) ) {
-			return '';
-		}
-
-		if ( isset( $this->look_up_table_names[ $item ][ $id ] ) ) {
-			return $this->look_up_table_names[ $item ][ $id ];
-		}
-
-		$name = wp_cache_get( 'burst_' . $item . '_' . $id, 'burst' );
-		if ( ! $name ) {
-			global $wpdb;
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $item is from a trusted array.
-			$name = $wpdb->get_var( $wpdb->prepare( "SELECT name FROM {$wpdb->prefix}burst_{$item}s WHERE ID = %s LIMIT 1", $id ) );
-			wp_cache_set( 'burst_' . $item . '_' . $id, $name, 'burst' );
-		}
-		$this->look_up_table_names[ $item ][ $id ] = $name;
-		return (string) $name;
 	}
 
 	/**

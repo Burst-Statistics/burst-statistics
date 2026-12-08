@@ -41,6 +41,23 @@ function burst_consent_api_decides() {
 }
 
 /**
+ * The WP Consent API category tracking depends on.
+ *
+ * Set server side through the burst_consent_category filter. Missing from an
+ * older generated script, which then means statistics as before.
+ *
+ * @returns {string|null} The category, or null before burst.js has set
+ *   burst.options (the early events bootstrap), when it is not known yet.
+ */
+function burst_consent_category() {
+  const options = window.burst?.options;
+  if ( ! options ) {
+    return null;
+  }
+  return options.consent_category || 'statistics';
+}
+
+/**
  * Get tracking consent state via WP Consent API or consent managers.
  * @returns {'yes' | 'no' | 'undecided'}
  */
@@ -65,7 +82,14 @@ function burst_consent_state() {
   if ( ! burst_consent_api_decides() ) {
     return burst_has_opted_out() ? 'no' : 'yes';
   }
-  return wp_has_consent( 'statistics' ) ? 'yes' : 'no';
+  const category = burst_consent_category();
+  // The early bootstrap can't tell which category to ask for yet. It only
+  // drops events on 'no', and events.js checks every queued event again when
+  // it replays them, so 'undecided' loses nothing.
+  if ( ! category ) {
+    return 'undecided';
+  }
+  return wp_has_consent( category ) ? 'yes' : 'no';
 }
 
 /**

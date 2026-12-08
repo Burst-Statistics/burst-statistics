@@ -268,6 +268,9 @@ export const useFilters = ( reportBlockIndex?: number ) => {
 				const newParams = { ...prev };
 				delete newParams[TRAILING_PARAM_KEY];
 				delete newParams[filter];
+				if ( 'utm_campaign' === filter && 'campaigns' === newParams.focus ) {
+					delete newParams.focus;
+				}
 				return buildSearchParams( newParams );
 			};
 
@@ -300,6 +303,9 @@ export const useFilters = ( reportBlockIndex?: number ) => {
 				FILTER_KEYS.forEach( ( key ) => {
 					delete newParams[key];
 				});
+				if ( 'campaigns' === newParams.focus ) {
+					delete newParams.focus;
+				}
 				delete newParams[TRAILING_PARAM_KEY];
 				return buildSearchParams( newParams );
 			};

@@ -2487,7 +2487,7 @@ class Abilities_Api {
 		) {
 			return new \WP_Error(
 				'burst_ai_client_unavailable',
-				'The WordPress AI Client is not available. Please install and activate the AI plugin and configure a connector.',
+				'The WordPress AI Client is not available. It needs WordPress 7.0 or later with AI switched on, and an AI provider plugin.',
 				[ 'status' => 503 ]
 			);
 		}
@@ -2833,24 +2833,16 @@ class Abilities_Api {
 	 * @return array<int, array<string, string>>
 	 */
 	private function get_available_chat_models(): array {
-		if ( ! class_exists( '\\WordPress\\AiClient\\AiClient' ) ) {
+		$registry = $this->get_ai_registry();
+		if ( null === $registry || ! method_exists( $registry, 'getRegisteredProviderIds' ) ) {
 			return [];
 		}
 
 		try {
-			$registry = \WordPress\AiClient\AiClient::defaultRegistry();
-			$this->ensure_ai_providers_registered( $registry );
-
-			if ( ! method_exists( $registry, 'getRegisteredProviderIds' ) ) {
-				return [];
-			}
-
 			$models = [];
 
 			foreach ( $registry->getRegisteredProviderIds() as $provider_id ) {
-				$option_name = 'connectors_ai_' . str_replace( '-', '_', $provider_id ) . '_api_key';
-				$api_key     = get_option( $option_name, '' );
-				if ( ! is_string( $api_key ) || '' === $api_key ) {
+				if ( ! $this->is_provider_configured( $provider_id ) ) {
 					continue;
 				}
 
@@ -3218,21 +3210,14 @@ class Abilities_Api {
 	 * Ensure AI provider request authentication is set from connector options.
 	 */
 	private function prime_ai_provider_authentication(): void {
-		if ( ! class_exists( '\\WordPress\\AiClient\\AiClient' ) ) {
+		$registry = $this->get_ai_registry();
+		if ( null === $registry ) {
 			return;
 		}
 
-		try {
-			$registry = \WordPress\AiClient\AiClient::defaultRegistry();
-		} catch ( \Throwable $e ) {
-			return;
-		}
-
-		$this->ensure_ai_providers_registered( $registry );
-
+		// A key from an environment variable or constant is already set by the AI client itself.
 		foreach ( $registry->getRegisteredProviderIds() as $provider_id ) {
-			$option_name = 'connectors_ai_' . str_replace( '-', '_', $provider_id ) . '_api_key';
-			$api_key     = get_option( $option_name, '' );
+			$api_key = get_option( $this->get_provider_key_option_name( $provider_id ), '' );
 
 			if ( ! is_string( $api_key ) || '' === $api_key ) {
 				continue;
@@ -3263,41 +3248,21 @@ class Abilities_Api {
 	 * @return array<string, mixed>
 	 */
 	private function get_ai_provider_diagnostics(): array {
-		if ( ! $this->is_wp_ai_plugin_active() || ! class_exists( '\\WordPress\\AiClient\\AiClient' ) ) {
+		$registry = $this->get_ai_registry();
+		if ( null === $registry ) {
 			return [ 'ai_client_loaded' => false ];
 		}
 
 		try {
-			$registry = \WordPress\AiClient\AiClient::defaultRegistry();
-			$this->ensure_ai_providers_registered( $registry );
 			$providers      = [];
 			$registered_ids = $registry->getRegisteredProviderIds();
-
 			if ( empty( $registered_ids ) ) {
-				$known_provider_ids = [ 'openai', 'anthropic', 'google' ];
-				foreach ( $known_provider_ids as $provider_id ) {
-					$option_name = 'connectors_ai_' . str_replace( '-', '_', $provider_id ) . '_api_key';
-					$api_key     = get_option( $option_name, '' );
-					$key_present = is_string( $api_key ) && '' !== $api_key;
-
-					$providers[ $provider_id ] = [
-						'api_key_present' => $key_present,
-					];
-				}
-
-				return [
-					'ai_client_loaded' => true,
-					'providers'        => $providers,
-				];
+				$registered_ids = [ 'openai', 'anthropic', 'google' ];
 			}
 
 			foreach ( $registered_ids as $provider_id ) {
-				$option_name = 'connectors_ai_' . str_replace( '-', '_', $provider_id ) . '_api_key';
-				$api_key     = get_option( $option_name, '' );
-				$key_present = is_string( $api_key ) && '' !== $api_key;
-
 				$providers[ $provider_id ] = [
-					'api_key_present' => $key_present,
+					'api_key_present' => $this->is_provider_configured( $provider_id ),
 				];
 			}
 
@@ -3314,11 +3279,101 @@ class Abilities_Api {
 	}
 
 	/**
+	 * Whether a provider plugin, such as AI Provider for Anthropic, is registered with the AI client.
+	 *
+	 * Since WordPress 7.0 the AI client ships in core, so a provider plugin is
+	 * all a site needs; the WordPress AI plugin is optional.
+	 *
+	 * @return bool True when the AI client has at least one registered provider.
+	 */
+	private function is_ai_provider_active(): bool {
+		$registry = $this->get_ai_registry();
+
+		return null !== $registry && [] !== $registry->getRegisteredProviderIds();
+	}
+
+	/**
+	 * The AI client's provider registry, with the known provider plugins registered.
+	 *
+	 * @return object|null The AI client's ProviderRegistry, or null when the AI client is not loaded.
+	 */
+	private function get_ai_registry(): ?object {
+		if ( ! class_exists( '\\WordPress\\AiClient\\AiClient' ) ) {
+			return null;
+		}
+
+		try {
+			$registry = \WordPress\AiClient\AiClient::defaultRegistry();
+		} catch ( \Throwable $e ) {
+			return null;
+		}
+
+		$this->ensure_ai_providers_registered( $registry );
+
+		return $registry;
+	}
+
+	/**
+	 * Name of the option in which Settings > Connectors stores a provider's API key.
+	 *
+	 * @param string $provider_id AI client provider id.
+	 * @return string Option name.
+	 */
+	private function get_provider_key_option_name( string $provider_id ): string {
+		return 'connectors_ai_' . str_replace( '-', '_', $provider_id ) . '_api_key';
+	}
+
+	/**
+	 * Whether a provider can authenticate: it needs no key, or its key is set.
+	 *
+	 * The AI client reads a key from an environment variable or constant before
+	 * the option, so all three count. The names come from the connector that
+	 * core registers for the provider.
+	 *
+	 * @param string $provider_id AI client provider id.
+	 * @return bool True when the provider has what it needs to authenticate.
+	 */
+	private function is_provider_configured( string $provider_id ): bool {
+		$authentication = [];
+		// wp_get_connector() raises a notice for an unknown id: core only builds connectors for providers registered before init 15.
+		if ( function_exists( 'wp_is_connector_registered' ) && function_exists( 'wp_get_connector' ) && wp_is_connector_registered( $provider_id ) ) {
+			$connector      = wp_get_connector( $provider_id );
+			$authentication = is_array( $connector ) && is_array( $connector['authentication'] ?? null ) ? $connector['authentication'] : [];
+		}
+
+		if ( isset( $authentication['method'] ) && 'api_key' !== $authentication['method'] ) {
+			return true;
+		}
+
+		$env_var_name = is_string( $authentication['env_var_name'] ?? null ) ? $authentication['env_var_name'] : '';
+		if ( '' !== $env_var_name ) {
+			$env_value = getenv( $env_var_name );
+			if ( is_string( $env_value ) && '' !== $env_value ) {
+				return true;
+			}
+		}
+
+		$constant_name = is_string( $authentication['constant_name'] ?? null ) ? $authentication['constant_name'] : '';
+		if ( '' !== $constant_name && defined( $constant_name ) ) {
+			$constant_value = constant( $constant_name );
+			if ( is_string( $constant_value ) && '' !== $constant_value ) {
+				return true;
+			}
+		}
+
+		$setting_name = is_string( $authentication['setting_name'] ?? null ) ? $authentication['setting_name'] : $this->get_provider_key_option_name( $provider_id );
+		$api_key      = get_option( $setting_name, '' );
+
+		return is_string( $api_key ) && '' !== $api_key;
+	}
+
+	/**
 	 * Determine whether the WordPress AI plugin is active.
 	 *
-	 * Uses plugin option lists as primary source so REST/admin contexts are
-	 * consistent and do not depend on optional helper availability.
-	 * On multisite, also checks network-wide activated plugins.
+	 * Only its connector approvals depend on it: the AI features themselves
+	 * need a provider plugin, not this plugin. Uses plugin option lists as
+	 * primary source so REST/admin contexts are consistent. On multisite,
+	 * also checks network-wide activated plugins.
 	 */
 	private function is_wp_ai_plugin_active(): bool {
 		$runtime_loaded = function_exists( 'wp_ai_client_prompt' ) ||
@@ -3342,10 +3397,10 @@ class Abilities_Api {
 	/**
 	 * Shared AI client and provider availability payload (ignores the Abilities setting).
 	 *
-	 * Checks the WordPress AI plugin, active provider API key, and connector
-	 * approvals without gating on whether the Abilities API setting is enabled.
+	 * Checks the AI client, an active provider plugin, a provider API key and
+	 * connector approvals without gating on whether the Abilities API setting is enabled.
 	 *
-	 * @return array{enabled: bool, ai_plugin_active: bool, ai_client_loaded: bool, has_configured_provider: bool, has_approved_connectors: bool, missing_approvals: string[]}
+	 * @return array{enabled: bool, ai_provider_active: bool, ai_client_loaded: bool, has_configured_provider: bool, has_approved_connectors: bool, missing_approvals: string[]}
 	 */
 	public static function get_ai_client_availability(): array {
 		$instance = new self();
@@ -3357,11 +3412,10 @@ class Abilities_Api {
 	/**
 	 * Build AI client and provider availability flags without checking the Abilities setting.
 	 *
-	 * @return array{enabled: bool, ai_plugin_active: bool, ai_client_loaded: bool, has_configured_provider: bool, has_approved_connectors: bool, missing_approvals: string[]}
+	 * @return array{enabled: bool, ai_provider_active: bool, ai_client_loaded: bool, has_configured_provider: bool, has_approved_connectors: bool, missing_approvals: string[]}
 	 */
 	public function build_ai_client_availability(): array {
-		$ai_plugin_active = $this->is_wp_ai_plugin_active();
-		$client_type      = 'none';
+		$client_type = 'none';
 		if ( function_exists( 'wp_ai_client_prompt' ) ) {
 			$client_type = 'wp_ai_client_prompt';
 		} elseif ( function_exists( 'WordPress\\AI\\get_ai_service' ) ) {
@@ -3370,14 +3424,19 @@ class Abilities_Api {
 			$client_type = 'AiClient';
 		}
 
-		$ai_client_loaded = $ai_plugin_active && 'none' !== $client_type;
+		// Core lets a site switch AI off (WP_AI_SUPPORT or the wp_supports_ai filter); the client then refuses every prompt.
+		$ai_client_loaded   = 'none' !== $client_type && ( ! function_exists( 'wp_supports_ai' ) || wp_supports_ai() );
+		$ai_provider_active = $ai_client_loaded && $this->is_ai_provider_active();
 
-		$connector_approvals_enabled = (bool) get_option( 'wpai_features_enabled', false ) && (bool) get_option( 'wpai_feature_connector-approval_enabled', false );
+		// Connector approvals are a feature of the WordPress AI plugin; its options stay behind when it is deactivated.
+		$connector_approvals_enabled = $this->is_wp_ai_plugin_active()
+			&& (bool) get_option( 'wpai_features_enabled', false )
+			&& (bool) get_option( 'wpai_feature_connector-approval_enabled', false );
 		$connector_approvals_missing = false;
 		$missing_approvals_list      = [];
 
 		$has_configured_provider = false;
-		if ( $ai_client_loaded ) {
+		if ( $ai_provider_active ) {
 			$diagnostics = $this->get_ai_provider_diagnostics();
 			$providers   = isset( $diagnostics['providers'] ) && is_array( $diagnostics['providers'] )
 				? $diagnostics['providers']
@@ -3422,11 +3481,11 @@ class Abilities_Api {
 			}
 		}
 
-		$enabled = $ai_client_loaded && $has_configured_provider && $ai_plugin_active && ! $connector_approvals_missing;
+		$enabled = $ai_provider_active && $has_configured_provider && ! $connector_approvals_missing;
 
 		return [
 			'enabled'                 => $enabled,
-			'ai_plugin_active'        => $ai_plugin_active,
+			'ai_provider_active'      => $ai_provider_active,
 			'ai_client_loaded'        => $ai_client_loaded,
 			'has_configured_provider' => $has_configured_provider,
 			'has_approved_connectors' => ! $connector_approvals_missing,
@@ -3437,7 +3496,7 @@ class Abilities_Api {
 	/**
 	 * Build non-sensitive chat availability flags for the dashboard UI.
 	 *
-	 * @return array{enabled: bool, abilities_enabled: bool, ai_client_loaded: bool, has_configured_provider: bool, missing_approvals: string[]}
+	 * @return array{enabled: bool, abilities_enabled: bool, ai_client_loaded: bool, ai_provider_active: bool, has_configured_provider: bool, missing_approvals: string[]}
 	 */
 	private function build_chat_availability(): array {
 		if ( function_exists( 'wp_register_ability' ) && ! wp_has_ability( 'burst/data' ) ) {
@@ -3451,6 +3510,7 @@ class Abilities_Api {
 			'enabled'                 => $abilities_enabled && ! empty( $ai_avail['enabled'] ),
 			'abilities_enabled'       => $abilities_enabled,
 			'ai_client_loaded'        => $ai_avail['ai_client_loaded'],
+			'ai_provider_active'      => $ai_avail['ai_provider_active'],
 			'has_configured_provider' => $ai_avail['has_configured_provider'],
 			'missing_approvals'       => $ai_avail['missing_approvals'],
 		];

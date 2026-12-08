@@ -7,6 +7,17 @@ namespace Burst;
 use Burst\Frontend\Tracking\Tracking;
 use Burst\Pro\Frontend\Tracking\Tracking_Pro;
 
+// Only allow POST (for tracking hits) and OPTIONS (for CORS pre-flight). Checked before
+// WordPress loads: the check needs no WordPress function, so a rejected request costs no
+// database connection or bootstrap.
+if ( isset( $_SERVER['REQUEST_METHOD'] ) && ! in_array( $_SERVER['REQUEST_METHOD'], [ 'POST', 'OPTIONS' ], true ) ) {
+	// nocache_headers() is not available yet, and a 405 is cacheable by default.
+	http_response_code( 405 );
+	header( 'Allow: POST, OPTIONS' );
+	header( 'Cache-Control: no-store' );
+	exit;
+}
+
 // disable loading of most WP core files.
 define( 'SHORTINIT', true );
 
@@ -60,6 +71,11 @@ if ( defined( 'BURST_ALLOWED_ORIGINS' ) || defined( 'BURST_HEADLESS_DOMAIN' ) ) 
 		http_response_code( 403 );
 		exit;
 	}
+}
+
+if ( isset( $_SERVER['REQUEST_METHOD'] ) && 'OPTIONS' === $_SERVER['REQUEST_METHOD'] ) {
+	http_response_code( 204 );
+	exit;
 }
 
 define( 'BURST_PATH', plugin_dir_path( __FILE__ ) );

@@ -6,6 +6,8 @@
  */
 namespace Burst\Admin\Statistics;
 
+use Burst\Traits\Database_Helper;
+
 defined( 'ABSPATH' ) || die();
 
 /**
@@ -16,7 +18,9 @@ defined( 'ABSPATH' ) || die();
  * to every pageview as it is, with no caching model on top.
  */
 class Page_Weight_Store {
+	use Database_Helper;
 
+	public const TIMING_SCHEMA_VERSION  = '3.7.7';
 	public const MIN_BYTES              = 1024;
 	public const MAX_BYTES              = 10485760;
 	public const DEFAULT_SAMPLE_RATE    = 0.1;
@@ -95,7 +99,17 @@ class Page_Weight_Store {
 			return;
 		}
 
-		self::store_sample( $page_id, $bytes );
+		$load_time = (int) ( $data['page_load_ms'] ?? 0 );
+		$ttfb      = (int) ( $data['page_ttfb_ms'] ?? 0 );
+
+		if ( $load_time < 1 || $load_time > 60000 ) {
+			$load_time = 0;
+			$ttfb      = 0;
+		} elseif ( $ttfb < 1 || $ttfb > $load_time ) {
+			$ttfb = 0;
+		}
+
+		self::store_sample( $page_id, $bytes, $load_time, $ttfb );
 	}
 
 	/**
@@ -106,10 +120,12 @@ class Page_Weight_Store {
 	 * row is stale, so the upsert leaves a fresh row untouched and reports no
 	 * change.
 	 *
-	 * @param int $page_id The page the sample belongs to.
-	 * @param int $bytes   The bytes the pageview transferred.
+	 * @param int $page_id   The page the sample belongs to.
+	 * @param int $bytes     The bytes the pageview transferred.
+	 * @param int $load_time The measured load time in ms, or 0.
+	 * @param int $ttfb      The measured TTFB in ms, or 0.
 	 */
-	private static function store_sample( int $page_id, int $bytes ): void {
+	private static function store_sample( int $page_id, int $bytes, int $load_time = 0, int $ttfb = 0 ): void {
 		global $wpdb;
 
 		$now       = time();
@@ -121,31 +137,95 @@ class Page_Weight_Store {
 		// at MAX_ROLLING_SAMPLES so a new sample always contributes at least
 		// 1/(MAX_ROLLING_SAMPLES+1) of the average once a page has enough
 		// history, instead of shrinking forever. MySQL applies the assignments
-		// left to right, so measured_at is set last: every IF() before it must
-		// still read the stored timestamp.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$stored = $wpdb->query(
-			$wpdb->prepare(
-				"INSERT INTO {$wpdb->prefix}burst_page_weights (page_id, page_weight, samples, measured_at)
-				VALUES (%d, %d, 1, %d)
-				ON DUPLICATE KEY UPDATE
-					page_weight = IF(
-						measured_at < %d,
-						ROUND( ( page_weight * LEAST( samples, %d ) + VALUES(page_weight) ) / ( LEAST( samples, %d ) + 1 ) ),
-						page_weight
-					),
-					samples = IF( measured_at < %d, samples + 1, samples ),
-					measured_at = IF( measured_at < %d, VALUES(measured_at), measured_at )",
-				$page_id,
-				$bytes,
-				$now,
-				$stale_cut,
-				self::MAX_ROLLING_SAMPLES,
-				self::MAX_ROLLING_SAMPLES,
-				$stale_cut,
-				$stale_cut
-			)
-		);
+		// left to right, so timing_samples and ttfb_samples come after load_time/ttfb and
+		// measured_at is set last: every IF() before it must still read the
+		// stored values.
+		$has_timing_columns = ( new self() )->tracking_schema_at_least( self::TIMING_SCHEMA_VERSION );
+
+		if ( $has_timing_columns ) {
+			$initial_timing_samples = $load_time > 0 ? 1 : 0;
+			$initial_ttfb_samples   = $ttfb > 0 ? 1 : 0;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$stored = $wpdb->query(
+				$wpdb->prepare(
+					"INSERT INTO {$wpdb->prefix}burst_page_weights (page_id, page_weight, load_time, ttfb, samples, timing_samples, ttfb_samples, measured_at)
+					VALUES (%d, %d, %d, %d, 1, %d, %d, %d)
+					ON DUPLICATE KEY UPDATE
+						page_weight = IF(
+							measured_at < %d,
+							ROUND( ( page_weight * LEAST( samples, %d ) + VALUES(page_weight) ) / ( LEAST( samples, %d ) + 1 ) ),
+							page_weight
+						),
+						load_time = IF(
+							measured_at < %d AND VALUES(load_time) > 0,
+							IF(
+								load_time > 0,
+								ROUND( ( load_time * LEAST( timing_samples, %d ) + VALUES(load_time) ) / ( LEAST( timing_samples, %d ) + 1 ) ),
+								VALUES(load_time)
+							),
+							load_time
+						),
+						ttfb = IF(
+							measured_at < %d AND VALUES(ttfb) > 0,
+							IF(
+								ttfb > 0,
+								ROUND( ( ttfb * LEAST( ttfb_samples, %d ) + VALUES(ttfb) ) / ( LEAST( ttfb_samples, %d ) + 1 ) ),
+								VALUES(ttfb)
+							),
+							ttfb
+						),
+						timing_samples = IF( measured_at < %d AND VALUES(load_time) > 0, timing_samples + 1, timing_samples ),
+						ttfb_samples = IF( measured_at < %d AND VALUES(ttfb) > 0, ttfb_samples + 1, ttfb_samples ),
+						samples = IF( measured_at < %d, samples + 1, samples ),
+						measured_at = IF( measured_at < %d, VALUES(measured_at), measured_at )",
+					$page_id,
+					$bytes,
+					$load_time,
+					$ttfb,
+					$initial_timing_samples,
+					$initial_ttfb_samples,
+					$now,
+					$stale_cut,
+					self::MAX_ROLLING_SAMPLES,
+					self::MAX_ROLLING_SAMPLES,
+					$stale_cut,
+					self::MAX_ROLLING_SAMPLES,
+					self::MAX_ROLLING_SAMPLES,
+					$stale_cut,
+					self::MAX_ROLLING_SAMPLES,
+					self::MAX_ROLLING_SAMPLES,
+					$stale_cut,
+					$stale_cut,
+					$stale_cut,
+					$stale_cut
+				)
+			);
+		} else {
+			// Legacy write set while an admin/cron upgrade has not yet added the timing columns.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$stored = $wpdb->query(
+				$wpdb->prepare(
+					"INSERT INTO {$wpdb->prefix}burst_page_weights (page_id, page_weight, samples, measured_at)
+					VALUES (%d, %d, 1, %d)
+					ON DUPLICATE KEY UPDATE
+						page_weight = IF(
+							measured_at < %d,
+							ROUND( ( page_weight * LEAST( samples, %d ) + VALUES(page_weight) ) / ( LEAST( samples, %d ) + 1 ) ),
+							page_weight
+						),
+						samples = IF( measured_at < %d, samples + 1, samples ),
+						measured_at = IF( measured_at < %d, VALUES(measured_at), measured_at )",
+					$page_id,
+					$bytes,
+					$now,
+					$stale_cut,
+					self::MAX_ROLLING_SAMPLES,
+					self::MAX_ROLLING_SAMPLES,
+					$stale_cut,
+					$stale_cut
+				)
+			);
+		}
 
 		// Nothing changed: the page was measured recently enough.
 		if ( empty( $stored ) ) {

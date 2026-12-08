@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getNoPropertyMessage, getSearchConsolePropertyMessage } from './searchConsoleMessages';
+import {
+	getNoPropertyMessage,
+	getSearchConsolePropertyMessage,
+	getSearchConsoleReconnectMessage,
+	SEARCH_CONSOLE_GUIDE_URL
+} from './searchConsoleMessages';
 
 test( 'a matched connection names the property it uses', () => {
 	const message = getSearchConsolePropertyMessage( 'matched', 'sc-domain:example.com', 'https://example.com/', '' );
@@ -34,4 +39,14 @@ test( 'a pending check says Burst is still checking', () => {
 
 test( 'an unknown status shows nothing', () => {
 	assert.strictEqual( getSearchConsolePropertyMessage( null, '', 'https://example.com/', '' ), null );
+});
+
+test( 'invalid_grant reconnect reason explains cause and guide URL points to troubleshooting', () => {
+	assert.strictEqual(
+		getSearchConsoleReconnectMessage( 'invalid_grant' ),
+		'Google no longer accepts this connection. Reconnect to resume syncing.'
+	);
+	assert.strictEqual( getSearchConsoleReconnectMessage( '' ), null );
+	assert.strictEqual( getSearchConsoleReconnectMessage( 'other' ), null );
+	assert.match( SEARCH_CONSOLE_GUIDE_URL, /#troubleshooting$/ );
 });

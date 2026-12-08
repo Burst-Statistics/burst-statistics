@@ -125,6 +125,11 @@ class Share_UI {
 		// Only log in if user is not already logged in.
 		if ( ! is_user_logged_in() ) {
 			$viewer_user_id = $this->share->auth->get_viewer_user();
+			// No viewer account Burst can use: never sign the recipient in as
+			// an account someone else registered under the viewer login.
+			if ( 0 === $viewer_user_id ) {
+				wp_die( esc_html__( 'This share link cannot be opened right now. Please ask the person who shared it to check the link.', 'burst-statistics' ) );
+			}
 			wp_set_current_user( $viewer_user_id );
 			wp_set_auth_cookie( $viewer_user_id, false );
 

@@ -16,6 +16,7 @@ class Cron {
 		add_filter( 'cron_schedules', [ $this, 'filter_cron_schedules' ], 10, 2 );
 		add_action( 'burst_every_hour', [ $this, 'test_hourly_cron' ] );
 		High_Traffic_Buffer::init();
+		Job_Runner::init();
 	}
 
 	/**

@@ -5,6 +5,7 @@ import { BlockContent } from '@/components/Blocks/BlockContent';
 import { BlockHeading } from '@/components/Blocks/BlockHeading';
 import Icon from '@/utils/Icon';
 import type { PageRevisionsData } from '@/api/getPageRevisionsData';
+import PageRevisionsError from './PageRevisionsError';
 import PageRevisionsGraph from './PageRevisionsGraph';
 import PageRevisionsList from './PageRevisionsList';
 
@@ -75,6 +76,10 @@ export const PageRevisionsBlock: React.FC<PageRevisionsBlockProps> = ({
 	isLoadingData = false
 }) => {
 	const hasNoRevisions = ! data || 0 === data.revisions.length;
+	const hasError = true === data?.hasError;
+
+	// A failed revision query still returns the daily series, so the chart stays and only the list makes way for the error.
+	const showGraph = ! isLoadingData && ( ! hasNoRevisions || ( hasError && 0 < ( data?.timestamps.length ?? 0 ) ) );
 
 	// Default-select the latest (most recent) revision.
 	const defaultSelected = useMemo( (): number | null => {
@@ -103,9 +108,7 @@ export const PageRevisionsBlock: React.FC<PageRevisionsBlockProps> = ({
 			<BlockContent className="flex flex-col gap-0 py-4">
 				{isLoadingData && <PageRevisionsSkeleton />}
 
-				{! isLoadingData && hasNoRevisions && <PageRevisionsEmpty />}
-
-				{! isLoadingData && ! hasNoRevisions && (
+				{showGraph && (
 					<>
 						{/* Chart area */}
 						<div style={{ height: 300 }} className="px-0">
@@ -120,14 +123,19 @@ export const PageRevisionsBlock: React.FC<PageRevisionsBlockProps> = ({
 
 						{/* Divider */}
 						<div className="border-t border-gray-100 mt-2 mb-1" />
-
-						{/* Revision list */}
-						<PageRevisionsList
-							revisions={data?.revisions ?? []}
-							selectedRevisionId={effectiveSelected}
-							onRevisionSelect={setSelectedRevisionId}
-						/>
 					</>
+				)}
+
+				{! isLoadingData && hasError && <PageRevisionsError />}
+
+				{! isLoadingData && ! hasError && hasNoRevisions && <PageRevisionsEmpty />}
+
+				{! isLoadingData && ! hasNoRevisions && (
+					<PageRevisionsList
+						revisions={data?.revisions ?? []}
+						selectedRevisionId={effectiveSelected}
+						onRevisionSelect={setSelectedRevisionId}
+					/>
 				)}
 			</BlockContent>
 		</Block>

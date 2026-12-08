@@ -23,7 +23,7 @@ class Archive {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	protected int $archive_after_months;
 	protected string $archive_option = '';
@@ -35,11 +35,29 @@ class Archive {
 	public function init(): void {
 		$this->assign_properties();
 
-		add_action( 'burst_daily', [ $this, 'run_delete' ] );
 		add_action( 'burst_archive_iteration', [ $this, 'run_delete' ] );
-
 		add_action( 'burst_install_tables', [ $this, 'upgrade_database' ] );
-		add_action( 'burst_daily', [ $this, 'estimate_table_size' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
+	}
+
+	/**
+	 * Register Archive daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['archive_delete']              = [
+			'callback' => [ $this, 'run_delete' ],
+			'weight'   => 'heavy',
+			'order'    => 320,
+		];
+		$jobs['archive_estimate_table_size'] = [
+			'callback' => [ $this, 'estimate_table_size' ],
+			'weight'   => 'light',
+			'order'    => 330,
+		];
+		return $jobs;
 	}
 
 	/**

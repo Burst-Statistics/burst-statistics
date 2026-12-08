@@ -2,25 +2,19 @@
 
 namespace Burst\Integrations\Plugins\Subscriben;
 
-use Burst\Traits\Database_Helper;
+use Burst\Traits\Subscription_Dirty_Marker;
 
 /**
  * Class Event_Listener
  */
 class Event_Listener {
 
-	use Database_Helper;
+	use Subscription_Dirty_Marker;
 
 	/**
 	 * Plugin source key; identifies this integration's rows in the dirty table.
 	 */
 	private const PLUGIN_SOURCE = 'subscriben';
-
-	/**
-	 * Safety cap on the dirty set; overflow arms a full rebuild instead of
-	 * dropping IDs.
-	 */
-	private const DIRTY_MAX = 5000;
 
 	/**
 	 * Initialize the frontend integration.
@@ -86,44 +80,5 @@ class Event_Listener {
 		}
 
 		do_action( 'burst_subscription_update_today', 'subscriben' );
-	}
-
-	/**
-	 * Resolve a subscription ID from an object (public `$id`) or a scalar.
-	 *
-	 * @param object|int|mixed $subscription Subscription object or ID.
-	 */
-	private function resolve_id( mixed $subscription ): int {
-		if ( is_object( $subscription ) && isset( $subscription->id ) ) {
-			return (int) $subscription->id;
-		}
-
-		return (int) $subscription;
-	}
-
-	/**
-	 * Add a subscription ID to the dirty set (atomic; capped).
-	 *
-	 * @param int $sub_id Subscription post ID.
-	 */
-	private function mark_dirty( int $sub_id ): void {
-		if ( $sub_id <= 0 || ! defined( 'BURST_PRO_FILE' ) || ! $this->table_exists( 'burst_subscription_dirty' ) ) {
-			return;
-		}
-
-		global $wpdb;
-
-		// Atomic dedup insert via the PK — no get/update_option read-modify-write,
-		// so concurrent events cannot lose each other's IDs.
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->prefix}burst_subscription_dirty (plugin_source, sub_id) VALUES (%s, %d)", self::PLUGIN_SOURCE, $sub_id ) );
-
-		// Overflow: too many pending changes to refresh incrementally. Flag a full
-		// rebuild (consumed on cron) instead of silently dropping the ID.
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$count = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}burst_subscription_dirty WHERE plugin_source = %s", self::PLUGIN_SOURCE ) );
-		if ( $count > self::DIRTY_MAX ) {
-			update_option( 'burst_subscription_needs_rebuild_' . self::PLUGIN_SOURCE, 1, false );
-		}
 	}
 }

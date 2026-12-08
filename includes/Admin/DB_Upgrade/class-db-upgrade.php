@@ -27,7 +27,7 @@ class DB_Upgrade {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	private int $cron_interval = MINUTE_IN_SECONDS;
 
@@ -131,16 +131,44 @@ class DB_Upgrade {
 	private static int $lookup_dedupe_action_count = -1;
 
 	/**
+	 * Per blog: whether the statistics table lost its page_url_id column, as
+	 * the dashboard gate found it in this request (see
+	 * is_dashboard_upgrade_request()).
+	 *
+	 * @var array<int, bool>
+	 */
+	private static array $dashboard_column_lost = [];
+
+	/**
 	 * DB_Upgrade constructor.
 	 */
 	public function init(): void {
-		add_action( 'burst_daily', [ $this, 'upgrade' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		add_action( 'admin_init', [ $this, 'ensure_upgrade_scheduled' ] );
 		add_action( 'burst_upgrade_iteration', [ $this, 'upgrade' ] );
 		add_filter( 'burst_tasks', [ $this, 'add_progress_notice' ] );
 		// Priority 9: duplicate lookup names must be gone before
 		// Statistics::install_statistics_table() (10) adds the unique index.
 		add_action( 'burst_install_tables', [ $this, 'dedupe_lookup_tables' ], 9 );
+	}
+
+	/**
+	 * Register DB Upgrade daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['db_upgrade'] = [
+			'callback'    => [ $this, 'upgrade' ],
+			'weight'      => 'heavy',
+			'order'       => 200,
+			// upgrade() is this chain's own handler and guards itself with the
+			// burst_upgrade_running transient and an advisory lock, so a pending
+			// iteration must not hold this job (and the queue) back.
+			'chain_hooks' => [ 'burst_upgrade_iteration' ],
+		];
+		return $jobs;
 	}
 
 	/**
@@ -188,8 +216,14 @@ class DB_Upgrade {
 	 * whose cron never fires reaches the dispatcher through
 	 * ensure_upgrade_scheduled(), and a held migration would otherwise stay
 	 * held forever there.
+	 *
+	 * A table that lost the column is handled first, on every dispatcher
+	 * run rather than once a day: until then every hit insert fails.
 	 */
 	private function arm_page_url_id_maintenance(): void {
+		if ( $this->restart_lost_page_url_id_column() ) {
+			return;
+		}
 		if ( (bool) get_option( 'burst_db_upgrade_' . Page_Url_Id_Migration::TASK ) || (bool) get_option( 'burst_db_upgrade_' . Page_Url_Id_Migration::REPAIR_TASK ) ) {
 			return;
 		}
@@ -212,6 +246,35 @@ class DB_Upgrade {
 		}
 		update_option( 'burst_db_upgrade_' . Page_Url_Id_Migration::REPAIR_TASK . '_last_id', $start, false );
 		$this->arm_db_upgrade( Page_Url_Id_Migration::REPAIR_TASK );
+	}
+
+	/**
+	 * Run the page dictionary migration again when the statistics table lost
+	 * its page_url_id column, see Page_Url_Id_Migration::column_lost().
+	 *
+	 * Side effects: clears the watermarks of both tasks, so the backfill
+	 * starts at the first hit, arms the initial task and only then resets the
+	 * migration state. Until that reset has switched the options, the column
+	 * stays published, so a request that dies in between is detected again
+	 * on the next dispatcher run. A reset that fails disarms the task again:
+	 * it would otherwise re-add the column with the old cutoff and end the
+	 * detection.
+	 *
+	 * @return bool Whether a lost column was found; the dispatcher skips the
+	 *              rest of this run's maintenance then.
+	 */
+	private function restart_lost_page_url_id_column(): bool {
+		$migration = new Page_Url_Id_Migration();
+		if ( ! $migration->column_lost() ) {
+			return false;
+		}
+		$this->complete_watermarked_task( Page_Url_Id_Migration::REPAIR_TASK );
+		$this->complete_watermarked_task( Page_Url_Id_Migration::TASK );
+		$this->arm_db_upgrade( Page_Url_Id_Migration::TASK );
+		if ( ! $migration->restart() ) {
+			$this->complete_watermarked_task( Page_Url_Id_Migration::TASK );
+		}
+		return true;
 	}
 
 	/**
@@ -285,7 +348,19 @@ class DB_Upgrade {
 		// daily probe is due: the hold cannot change in between, and every
 		// other dashboard load would spawn an idle iteration.
 		$migration = new Page_Url_Id_Migration();
-		return $migration->is_held() && $migration->probe_due();
+		if ( $migration->is_held() && $migration->probe_due() ) {
+			return true;
+		}
+		// A table restored without the column fails every hit insert, and an
+		// idle site only reaches the dispatcher through burst_daily. Checked
+		// last, and once per request and blog: in Pro three admin_init
+		// callbacks ask this gate, and each check is a schema lookup. Only the
+		// gate uses the memo; the dispatcher checks again when it runs.
+		$blog_id = get_current_blog_id();
+		if ( ! isset( self::$dashboard_column_lost[ $blog_id ] ) ) {
+			self::$dashboard_column_lost[ $blog_id ] = $migration->column_lost();
+		}
+		return self::$dashboard_column_lost[ $blog_id ];
 	}
 
 	/**
@@ -1392,8 +1467,10 @@ class DB_Upgrade {
 					$is_complete = $this->modify_column_collation( 'burst_uids', "`uid` varchar(64) CHARACTER SET {$stats_uid['charset']} COLLATE {$stats_uid['collation']} NOT NULL" ) && $is_complete;
 				}
 			}
+			// burst_cart is a Pro table: only Pro registers it in the table list,
+			// so in free table_exists() would log it as an unknown table.
 			$cart_table = 'burst_cart';
-			if ( $this->table_exists( $cart_table ) && $this->column_exists( $cart_table, 'uid' ) ) {
+			if ( $this->is_pro() && $this->table_exists( $cart_table ) && $this->column_exists( $cart_table, 'uid' ) ) {
 				$cart_uid = $this->get_column_charset_collate( $cart_table, 'uid' );
 				if ( null !== $cart_uid && $cart_uid['collation'] !== $target_uid['collation'] ) {
 					$is_complete = $this->modify_column_collation( $cart_table, "`uid` varchar(64) CHARACTER SET {$target_uid['charset']} COLLATE {$target_uid['collation']} NOT NULL" ) && $is_complete;

@@ -12,7 +12,7 @@ class Statistics extends Statistics_Data {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.6';
+	public const BUILD = '3.7.7';
 
 	/**
 	 * Register hooks and bootstrap metric/join registries for the free tier.
@@ -438,7 +438,11 @@ class Statistics extends Statistics_Data {
         `ID` bigint unsigned NOT NULL AUTO_INCREMENT,
         `page_id` int NOT NULL,
         `page_weight` bigint unsigned NOT NULL,
+        `load_time` int unsigned NOT NULL DEFAULT 0,
+        `ttfb` int unsigned NOT NULL DEFAULT 0,
         `samples` int unsigned NOT NULL,
+        `timing_samples` int unsigned NOT NULL DEFAULT 0,
+        `ttfb_samples` int unsigned NOT NULL DEFAULT 0,
         `measured_at` int unsigned NOT NULL,
         PRIMARY KEY  (ID),
         UNIQUE KEY page_id (page_id)

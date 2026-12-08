@@ -95,6 +95,19 @@
 	// ------------------------------------------------------------------
 
 	/**
+	 * Find the goal record that belongs to a block, by the uid in its selector or by its id.
+	 *
+	 * @param {string} blockUid The block's burstGoalUid attribute.
+	 * @param {number} goalId   The block's burstGoalId attribute.
+	 * @returns {Object|undefined} The goal from the localized list, undefined when the block has none.
+	 */
+	function findBlockGoal( blockUid, goalId ) {
+		return ( settings.goals || [] ).find( function ( g ) {
+			return ( blockUid && g.selector === `[data-burst-goal="${blockUid}"]` ) || ( goalId && g.id === goalId );
+		} );
+	}
+
+	/**
 	 * Generate a short random uid — format: burst-<8 hex chars>.
 	 *
 	 * @returns {string}
@@ -378,10 +391,7 @@
 			// 3b. Central Database Source of Truth Synchronization Hook
 			// --------------------------------------------------------------
 			useEffect( function () {
-				const goals = settings.goals || [];
-				const matchingGoal = goals.find( function ( g ) {
-					return ( uid && g.selector === `[data-burst-goal="${uid}"]` ) || ( goalId && g.id === goalId );
-				} );
+				const matchingGoal = findBlockGoal( uid, goalId );
 
 				if ( matchingGoal ) {
 					// Check if this block was copied/duplicated from a different post/page (non-synced pattern check)
@@ -598,7 +608,13 @@
 
 			// ---- inspector panel & block toolbar rendering ----
 
-			if ( ! USER_CAN_MANAGE ) {
+			// Hide the panel on non-clickable blocks unless the setting allows all blocks or the block already has a goal.
+			// An inactive goal keeps its record, so the panel stays to let the user re-enable it.
+			// A uid alone is not a goal: a duplicated block gets a fresh uid before any goal exists.
+			const hasGoal   = isTracking || Boolean( findBlockGoal( uid, goalId ) );
+			const showPanel = isClickable || settings.panel_scope !== 'clickable' || hasGoal;
+
+			if ( ! USER_CAN_MANAGE || ! showPanel ) {
 				return el( BlockEdit, props );
 			}
 

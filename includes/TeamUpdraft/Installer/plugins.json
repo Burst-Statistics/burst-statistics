@@ -14,7 +14,7 @@
     "title": "SmartMatch Search",
     "description": "AI search that understands what visitors mean, so they find the right page in their own words.",
     "conditions": {
-      "plugin": "WPAI_VERSION"
+      "ai_provider": true
     }
   },
   {

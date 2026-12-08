@@ -19,6 +19,7 @@ defined( 'ABSPATH' ) || die();
  * pages that actually show the button.
  */
 class Opt_Out_Block {
+	use \Burst\Traits\Helper;
 
 	public const SHORTCODE = 'burst_opt_out';
 
@@ -145,7 +146,8 @@ class Opt_Out_Block {
 		$inner = sprintf(
 			'<button type="button" class="burst-opt-out__button wp-element-button"'
 			. ' data-opt-out-label="%1$s" data-opt-in-label="%2$s"'
-			. ' data-opted-out-status="%3$s" data-opted-in-status="%4$s">%5$s</button>'
+			. ' data-opted-out-status="%3$s" data-opted-in-status="%4$s"'
+			. ' data-consent-category="%6$s">%5$s</button>'
 			. '<span class="burst-opt-out__status" role="status" aria-live="polite"></span>',
 			esc_attr( $opt_out_label ),
 			esc_attr( $opt_in_label ),
@@ -153,7 +155,12 @@ class Opt_Out_Block {
 			// Do Not Track, a blocked user role and bot filtering.
 			esc_attr__( 'You are opted out. Your visits are not counted.', 'burst-statistics' ),
 			esc_attr__( 'Your opt-out has been removed.', 'burst-statistics' ),
-			esc_html( $opt_out_label )
+			esc_html( $opt_out_label ),
+			// On the button, not read from burst.options: the tracker can load
+			// after this script, or not at all on a page excluded from tracking.
+			// It is site configuration, the same for every visitor, so a cached
+			// page stays correct.
+			esc_attr( $this->get_consent_category() )
 		);
 
 		// The editor builds the root element itself, around what this returns,

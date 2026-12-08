@@ -323,7 +323,7 @@ class Post_Visibility {
 
 		// esc_sql() also replaces '%' with wpdb's placeholder token, so the
 		// list survives a later prepare().
-		$list = "'" . implode( "','", array_map( 'esc_sql', $urls ) ) . "'";
+		$list = "'" . implode( "','", array_map( static fn( string $url ): string => esc_sql( $url ), $urls ) ) . "'";
 		if ( strlen( $list ) <= self::MAX_LIST_LENGTH ) {
 			return "{$column} NOT IN ( {$list} )";
 		}
@@ -395,7 +395,7 @@ class Post_Visibility {
 	 * The publicly viewable post statuses as a quoted SQL list.
 	 */
 	private function get_quoted_viewable_statuses(): string {
-		return "'" . implode( "','", array_map( 'esc_sql', $this->get_publicly_viewable_post_statuses() ) ) . "'";
+		return "'" . implode( "','", array_map( static fn( string $status ): string => esc_sql( $status ), $this->get_publicly_viewable_post_statuses() ) ) . "'";
 	}
 
 	/**
@@ -425,10 +425,11 @@ class Post_Visibility {
 		$hidden      = [];
 		$public      = [];
 		// Looked up in the form core stores a slug in: lowercase, without
-		// accents, anything outside ASCII percent-encoded.
+		// accents, anything outside ASCII percent-encoded. A numeric slug is an
+		// int array key, so the keys are turned into strings first.
 		$post_names = array_unique(
 			array_filter(
-				array_map( static fn( $slug ): string => sanitize_title( (string) $slug ), array_keys( $indexes_by_slug ) ),
+				array_map( 'sanitize_title', array_map( 'strval', array_keys( $indexes_by_slug ) ) ),
 				static fn( string $post_name ): bool => '' !== $post_name
 			)
 		);

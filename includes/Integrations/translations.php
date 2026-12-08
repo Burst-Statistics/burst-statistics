@@ -215,7 +215,7 @@ return [
 		'goals' =>
 			[
 				[
-					'id'    => 'gform_post_submission',
+					'id'    => 'gform_after_submission',
 					'title' => 'Gravity Forms - ' . __( 'Submit form', 'burst-statistics' ),
 				],
 				[

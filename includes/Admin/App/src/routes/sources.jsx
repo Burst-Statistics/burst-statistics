@@ -1,6 +1,7 @@
-import { lazy, Suspense } from 'react';
-import { createFileRoute, notFound } from '@tanstack/react-router';
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import { createFileRoute, notFound, useNavigate, useSearch } from '@tanstack/react-router';
 import { __ } from '@wordpress/i18n';
+import { X } from 'lucide-react';
 import { PageHeader } from '@/components/Common/PageHeader';
 import DataTableBlock from '@/components/Statistics/DataTableBlock';
 import WorldMapBlock from '@/components/Sources/WorldMapBlock';
@@ -11,6 +12,7 @@ import TrialPopup from '@/components/Upsell/TrialPopup';
 import OverlayBlock from '@/components/Upsell/OverlayBlock';
 import UpsellCopy from '@/components/Upsell/UpsellCopy';
 import useLicenseData from '@/hooks/useLicenseData';
+import useShareableLinkStore from '@/store/useShareableLinkStore';
 import { shouldLoadRoute } from '@/utils/helper';
 import SearchConsoleBlock from '@/components/Statistics/SearchConsoleBlock';
 
@@ -67,7 +69,33 @@ function Sources() {
 	// valid license. AI crawlers is Pro too, but shows its upsell with sample
 	// data in free as well.
 	const { isPro, isLicenseValidFor } = useLicenseData();
+	const { isShareableLinkViewer } = useShareableLinkStore();
 	const sourcesUnlocked = isLicenseValidFor( 'sources' );
+	const search = useSearch({ strict: false });
+	const navigate = useNavigate();
+	const campaignsRef = useRef( null );
+	const isCampaignFocused = 'campaigns' === search?.focus && isPro && sourcesUnlocked && ! isShareableLinkViewer;
+
+	useEffect( () => {
+		if ( ! isCampaignFocused ) {
+			return;
+		}
+		const timer = setTimeout( () => {
+			campaignsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		}, 120 );
+		return () => clearTimeout( timer );
+	}, [ isCampaignFocused ]);
+
+	const dismissFocusHighlight = () => {
+		navigate({
+			search: ( prev ) => {
+				const next = { ...prev };
+				delete next.focus;
+				return next;
+			},
+			replace: true
+		});
+	};
 
 	return (
 		<>
@@ -112,7 +140,24 @@ function Sources() {
 			</ErrorBoundary>
 
 			<ErrorBoundary>
-				<div data-tour="campaigns-block" className="col-span-12 row-span-2 @xl:col-span-6 flex flex-col">
+				<div
+					ref={ campaignsRef }
+					data-tour="campaigns-block"
+					className={ `col-span-12 row-span-2 @xl:col-span-6 flex flex-col relative ${ isCampaignFocused ? 'rounded-xl ring-2 ring-primary shadow-[0_8px_24px_rgba(46,138,55,0.12)]' : '' }` }
+				>
+					{ isCampaignFocused && (
+						<div className="absolute -top-2.5 left-5 z-20 inline-flex h-[22px] items-center gap-1.5 rounded-full bg-green-700 px-2.5 text-[11px] font-semibold text-white shadow-xs">
+							<span>{ __( 'Opened from Campaign link', 'burst-statistics' ) }</span>
+							<button
+								type="button"
+								onClick={ dismissFocusHighlight }
+								aria-label={ __( 'Dismiss highlight', 'burst-statistics' ) }
+								className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-white/90 hover:text-white"
+							>
+								<X size={ 11 } />
+							</button>
+						</div>
+					) }
 					{ sourcesUnlocked ? (
 						<DataTableBlock allowedConfigs={[ 'campaigns' ]} id="sources_campaigns" />
 					) : (

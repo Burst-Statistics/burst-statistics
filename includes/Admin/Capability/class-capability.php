@@ -101,9 +101,32 @@ class Capability {
 	}
 
 	/**
-	 * When a new site is added, add our capabilities on that site only.
+	 * Make sure the current site has the role of the shared-statistics viewer.
 	 *
-	 * Side effects: writes the roles option of the new site.
+	 * Roles are stored per site, while the viewer account is one network user
+	 * on multisite, so every site that shares statistics needs the role.
+	 * Side effect: creates the burst_viewer role and grants it
+	 * view_burst_statistics on the current site.
+	 */
+	public static function add_viewer_role(): void {
+		if ( get_role( 'burst_viewer' ) === null ) {
+			add_role(
+				'burst_viewer',
+				__( 'Burst Statistics Viewer', 'burst-statistics' ),
+				// No capabilities needed for frontend-only.
+				[]
+			);
+		}
+
+		self::add_capability( 'view', [ 'burst_viewer' ], false );
+	}
+
+	/**
+	 * When a new site is added, add our capabilities and the viewer role on
+	 * that site only.
+	 *
+	 * Side effects: writes the roles option of the new site and creates the
+	 * burst_viewer role there.
 	 *
 	 * @param \WP_Site $site The site that was created.
 	 */
@@ -111,6 +134,7 @@ class Capability {
 		switch_to_blog( (int) $site->blog_id );
 		self::add_capability( 'manage', [ 'administrator' ], false );
 		self::add_capability( 'view', [ 'administrator', 'editor' ], false );
+		self::add_viewer_role();
 		restore_current_blog();
 	}
 }

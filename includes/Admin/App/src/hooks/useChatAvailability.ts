@@ -8,6 +8,7 @@ type ChatAvailability = {
 	enabled?: boolean;
 	abilities_enabled?: boolean;
 	ai_client_loaded?: boolean;
+	ai_provider_active?: boolean;
 	has_configured_provider?: boolean;
 
 	/** Pre-formatted connector approval names that still need to be granted. */
@@ -90,6 +91,9 @@ const normalizeChatStatus = ( status: unknown ): ChatAvailability => {
 		ai_client_loaded: hasOwn( 'ai_client_loaded' ) ?
 			boolFromSetting( typed.ai_client_loaded, false ) :
 			undefined,
+		ai_provider_active: hasOwn( 'ai_provider_active' ) ?
+			boolFromSetting( typed.ai_provider_active, false ) :
+			undefined,
 		has_configured_provider: hasOwn( 'has_configured_provider' ) ?
 			boolFromSetting( typed.has_configured_provider, false ) :
 			undefined,
@@ -117,12 +121,18 @@ const buildDisabledReason = (
 
 	if ( false === chatStatus.ai_client_loaded ) {
 		return isSummary ?
+			__( 'AI summaries need WordPress 7.0 or later, with AI switched on.', 'burst-statistics' ) :
+			__( 'AI chat needs WordPress 7.0 or later, with AI switched on.', 'burst-statistics' );
+	}
+
+	if ( false === chatStatus.ai_provider_active ) {
+		return isSummary ?
 			__(
-				'To enable AI summaries, please install and configure the WordPress AI plugin.',
+				'To enable AI summaries, activate an AI provider plugin, such as AI Provider for Anthropic.',
 				'burst-statistics'
 			) :
 			__(
-				'To enable AI chat, please install and configure the WordPress AI plugin.',
+				'To enable AI chat, activate an AI provider plugin, such as AI Provider for Anthropic.',
 				'burst-statistics'
 			);
 	}
@@ -130,11 +140,11 @@ const buildDisabledReason = (
 	if ( false === chatStatus.has_configured_provider ) {
 		return isSummary ?
 			__(
-				'No AI connector is configured. Install the WordPress AI plugin and connect a provider to use AI summaries.',
+				'To enable AI summaries, add the API key of your AI provider under Settings > Connectors.',
 				'burst-statistics'
 			) :
 			__(
-				'No AI connector is configured. Install the WordPress AI plugin and connect a provider to use chat.',
+				'To enable AI chat, add the API key of your AI provider under Settings > Connectors.',
 				'burst-statistics'
 			);
 	}

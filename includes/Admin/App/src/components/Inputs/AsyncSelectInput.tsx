@@ -1,4 +1,4 @@
-import React, {useState, useEffect, forwardRef, useMemo, Fragment} from 'react';
+import React, { useState, useEffect, useRef, useCallback, forwardRef, useMemo, Fragment } from 'react';
 import { useCombobox, useMultipleSelection } from 'downshift';
 import { debounce } from 'lodash';
 import { __, sprintf } from '@wordpress/i18n';
@@ -51,6 +51,9 @@ interface AsyncSelectInputProps {
 
 	/** Whether to allow creating custom options when no matches are found */
 	allowCustomValue?: boolean;
+
+	/** Commit valid typed input immediately to onChange for single-select free-text fields. */
+	commitOnInputChange?: boolean;
 
 	/** Accept or reject the typed text as a custom option (default: any non empty text) */
 	isValidCustomValue?: ( value: string ) => boolean;
@@ -109,6 +112,7 @@ const AsyncSelectInput = forwardRef<HTMLInputElement, AsyncSelectInputProps>(
 			maxSelections = 1,
 			showRemoveButton = true,
 			allowCustomValue = true,
+			commitOnInputChange = false,
 			isValidCustomValue,
 			customValueLabel,
 			onClear,
@@ -124,25 +128,44 @@ const AsyncSelectInput = forwardRef<HTMLInputElement, AsyncSelectInputProps>(
 
 		// Initialize input value - should be empty if there are already selected items
 		const [ inputValue, setInputValue ] = useState( '' );
-		const [ loading, setLoading ] = useState( isLoading );
+		const [ searchLoading, setSearchLoading ] = useState( false );
+		const loading = isLoading || searchLoading;
+		const searchRequestIdRef = useRef( 0 );
+		const hasActiveSearchRef = useRef( false );
 
-		useEffect( () => {
-			setLoading( isLoading );
-		}, [ isLoading ]);
+		const runLoadOptions = useCallback( ( searchValue: string ) => {
+			if ( ! loadOptions ) {
+				return;
+			}
+			searchRequestIdRef.current += 1;
+			const requestId = searchRequestIdRef.current;
+			setSearchLoading( true );
+			loadOptions( searchValue, ( options ) => {
+				if ( requestId !== searchRequestIdRef.current ) {
+					return;
+				}
+				setItems( options );
+				setSearchLoading( false );
+			});
+		}, [ loadOptions ]);
 
 		// Create debounced search function
-		const debouncedLoadOptions = useMemo( () => {
-			return debounce( ( searchValue: string ) => {
-				if ( loadOptions ) {
-					setLoading( true );
-					loadOptions( searchValue, ( options ) => {
-						setItems( options );
-						setLoading( false );
-					});
-				}
-			}, 150 );
-		}, [ loadOptions ]); // eslint-disable-line react-hooks/exhaustive-deps
+		const debouncedLoadOptions = useMemo(
+			() => debounce( ( searchValue: string ) => {
+				runLoadOptions( searchValue );
+			}, 150 ),
+			[ runLoadOptions ]
+		);
 
+		const resetSearchState = useCallback( () => {
+			debouncedLoadOptions.cancel();
+			searchRequestIdRef.current += 1;
+			hasActiveSearchRef.current = false;
+			setSearchLoading( false );
+			if ( Array.isArray( defaultOptions ) ) {
+				setItems( defaultOptions );
+			}
+		}, [ defaultOptions, debouncedLoadOptions ]);
 
 		// Cleanup debounce on unmount
 		useEffect( () => {
@@ -151,20 +174,19 @@ const AsyncSelectInput = forwardRef<HTMLInputElement, AsyncSelectInputProps>(
 			};
 		}, [ debouncedLoadOptions ]);
 
-		// Initialize items with default options
+		// Initialize items with default options when the user is not actively searching.
 		useEffect( () => {
-			if ( Array.isArray( defaultOptions ) ) {
-				setItems( defaultOptions );
-			} else if ( true === defaultOptions && loadOptions ) {
-
-				// Load initial options
-				setLoading( true );
-				loadOptions( '', ( options ) => {
-					setItems( options );
-					setLoading( false );
-				});
+			if ( hasActiveSearchRef.current ) {
+				return;
 			}
-		}, [ defaultOptions, loadOptions ]);
+			if ( Array.isArray( defaultOptions ) ) {
+				resetSearchState();
+				return;
+			}
+			if ( true === defaultOptions ) {
+				runLoadOptions( '' );
+			}
+		}, [ defaultOptions, resetSearchState, runLoadOptions ]);
 
 		// Convert value to array of selected items
 		// fallow-ignore-next-line complexity
@@ -226,36 +248,41 @@ const AsyncSelectInput = forwardRef<HTMLInputElement, AsyncSelectInputProps>(
 		// Use propSelectedItems if provided, otherwise use the state
 		const currentSelectedItems = getSelectedItems();
 
-		// Filter items to exclude already selected ones
-		let availableItems = items.filter(
-			( item ) =>
-				! currentSelectedItems.some(
-					( selected ) => String( selected.value ) === String( item.value )
-				)
-		);
+		// Filter items to exclude already selected ones unless free-text single-select keeps options clickable while editing.
+		const keepSelectedInList = commitOnInputChange && 1 === maxSelections;
+		let availableItems = keepSelectedInList ?
+			items :
+			items.filter(
+				( item ) =>
+					! currentSelectedItems.some(
+						( selected ) => String( selected.value ) === String( item.value )
+					)
+			);
 
 		// Add custom option if allowed and input doesn't match any existing option
+		const trimmedInput = inputValue.trim();
 		const canAddCustom =
 			allowCustomValue &&
-			'' !== inputValue.trim() &&
-			( ! isValidCustomValue || isValidCustomValue( inputValue.trim() ) ) &&
+			'' !== trimmedInput &&
+			( ! isValidCustomValue || isValidCustomValue( trimmedInput ) ) &&
 			( 0 === items.length ||
 				( ! items.some(
 					( item ) =>
 						( item.label ?? '' ).toLowerCase() ===
-						inputValue.toLowerCase()
+						trimmedInput.toLowerCase()
 				) &&
-					! currentSelectedItems.some(
-						( selected ) =>
-							( selected.label ?? '' ).toLowerCase() ===
-							inputValue.toLowerCase()
-					) ) );
+					( keepSelectedInList ||
+						! currentSelectedItems.some(
+							( selected ) =>
+								( selected.label ?? '' ).toLowerCase() ===
+								trimmedInput.toLowerCase()
+						) ) ) );
 
 		if ( canAddCustom ) {
 			availableItems = [
 				{
-					value: inputValue.trim(),
-					label: inputValue.trim(),
+					value: trimmedInput,
+					label: trimmedInput,
 					isCustom: true
 				},
 				...availableItems
@@ -337,6 +364,7 @@ const AsyncSelectInput = forwardRef<HTMLInputElement, AsyncSelectInputProps>(
 				switch ( type ) {
 					case useCombobox.stateChangeTypes.InputKeyDownEnter:
 					case useCombobox.stateChangeTypes.ItemClick:
+						resetSearchState();
 						if ( newSelectedItem ) {
 
 							// For single selection, automatically replace existing selection
@@ -355,13 +383,32 @@ const AsyncSelectInput = forwardRef<HTMLInputElement, AsyncSelectInputProps>(
 							}
 						}
 						break;
-					case useCombobox.stateChangeTypes.InputChange:
-						setInputValue( newInputValue || '' );
+					case useCombobox.stateChangeTypes.InputChange: {
+						const nextInput = newInputValue || '';
+						const nextTrimmed = nextInput.trim();
+						setInputValue( nextInput );
+						searchRequestIdRef.current += 1;
+						hasActiveSearchRef.current = '' !== nextTrimmed;
 
-						if ( loadOptions && isSearchable ) {
-							debouncedLoadOptions( newInputValue || '' );
+						if ( keepSelectedInList ) {
+							if ( '' === nextTrimmed ) {
+								onChange( null );
+							} else if ( ! isValidCustomValue || isValidCustomValue( nextTrimmed ) ) {
+								onChange({
+									value: nextTrimmed,
+									label: nextTrimmed
+								});
+							}
+						}
+
+						if ( '' === nextInput && Array.isArray( defaultOptions ) && ! loadOptions ) {
+							setItems( defaultOptions );
+							setSearchLoading( false );
+						} else if ( loadOptions && isSearchable ) {
+							debouncedLoadOptions( nextInput );
 						}
 						break;
+					}
 					default:
 						break;
 				}
@@ -509,6 +556,7 @@ const AsyncSelectInput = forwardRef<HTMLInputElement, AsyncSelectInputProps>(
 								type="button"
 								onClick={( e ) => {
 									e.stopPropagation();
+									resetSearchState();
 									setInputValue( '' );
 									onClear();
 								}}

@@ -134,7 +134,19 @@ const useSettingsData = (): UseSettingsDataResult => {
 	const { mutateAsync: saveSettings, isPending: isSavingSettings } =
 		useMutation<void, Error, Record<string, unknown>>({
 			mutationFn: async( data: Record<string, unknown> ) => {
-				await setFields( data );
+				const response = await setFields( data );
+
+				// The server refused one or more values; the request layer already
+				// showed its message, so don't report the save as successful. The
+				// other fields in the request were stored, so refetch what the
+				// server holds now.
+				if ( false === response?.success ) {
+					await queryClient.invalidateQueries({
+						queryKey: [ 'settings_fields' ],
+						refetchType: 'active'
+					});
+					throw new Error( response.message ?? '' );
+				}
 			},
 			onSuccess: async( _data, variables ) => {
 				toast.success( __( 'Settings saved', 'burst-statistics' ) );

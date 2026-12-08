@@ -54,10 +54,25 @@ class Share {
 		// Execute our burst_menu, to remove any menu items that shared viewer does not have access to.
 		add_filter( 'burst_menu', [ $this->ui, 'allowed_tabs_for_current_shared_view' ], PHP_INT_MAX );
 		add_action( 'admin_init', [ $this->routing, 'maybe_flush_rewrite_rules' ] );
-		add_action( 'burst_daily', [ $this->auth, 'cleanup_viewer_sessions' ] );
+		add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 		// All links share one viewer account, so a revoke ends every viewer
 		// session; holders of a link that is still valid log in again on reload.
 		add_action( 'burst_share_tokens_revoked', [ $this->auth, 'cleanup_viewer_sessions' ] );
+	}
+
+	/**
+	 * Register Share daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['cleanup_viewer_sessions'] = [
+			'callback' => [ $this->auth, 'cleanup_viewer_sessions' ],
+			'weight'   => 'light',
+			'order'    => 80,
+		];
+		return $jobs;
 	}
 
 	/**

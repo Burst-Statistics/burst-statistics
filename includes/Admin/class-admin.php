@@ -9,6 +9,7 @@ use Burst\Admin\App\App;
 use Burst\Admin\Abilities_Api\Abilities_Api;
 use Burst\Admin\Archive\Archive;
 use Burst\Admin\Burst_Wp_Cli\Burst_Wp_Cli;
+use Burst\Admin\Capability\Network_Guard;
 use Burst\Admin\Cron\Cron;
 use Burst\Admin\Dashboard_Widget\Dashboard_Widget;
 use Burst\Admin\Data_Sharing\Data_Sharing;
@@ -42,6 +43,7 @@ use Burst\Admin\Statistics\Goal_Statistics;
 use Burst\Admin\Statistics\Statistics;
 use Burst\Frontend\Goals\Goal;
 use Burst\Frontend\Goals\Goals;
+use Burst\Frontend\Tracking\Tracking;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Database_Helper;
 use Burst\Traits\Helper;
@@ -94,13 +96,11 @@ class Admin {
 			add_filter( 'burst_do_action', [ $this, 'maybe_delete_all_data' ], 10, 3 );
 			add_action( 'burst_after_updated_goals', [ $this, 'create_js_file' ], 10, 1 );
 			add_action( 'burst_after_saved_fields', [ $this, 'create_js_file' ], 10, 1 );
-			add_action( 'burst_daily', [ $this, 'create_js_file' ] );
 			// The baked should_load_ecommerce and consent_api_active tracking options depend on
 			// which plugins are active, so the combined js file must be refreshed on (de)activation.
 			add_action( 'activated_plugin', [ $this, 'schedule_js_file_refresh_on_plugin_change' ], 10, 2 );
 			add_action( 'deactivated_plugin', [ $this, 'schedule_js_file_refresh_on_plugin_change' ], 10, 2 );
 			add_action( 'burst_create_js_file', [ $this, 'create_js_file' ] );
-			add_action( 'burst_daily', [ $this, 'schedule_detect_malicious_data_cron' ] );
 			add_action( 'burst_detect_malicious_data', [ $this, 'detect_malicious_data' ] );
 			add_action( 'burst_dismiss_task', [ $this, 'dismiss_malicious_data_notice' ], 10, 1 );
 			// After run_table_init_hook (priority 10), so the goals table exists when the file is baked.
@@ -112,14 +112,12 @@ class Admin {
 			add_action( 'wp_initialize_site', [ $this, 'run_table_init_hook' ], 10, 0 );
 			add_action( 'burst_upgrade_before', [ $this, 'run_table_init_hook' ], 10, 0 );
 			add_action( 'burst_cron_table_upgrade', [ $this, 'run_table_init_hook' ], 10, 0 );
-			add_action( 'burst_daily', [ $this, 'validate_tasks' ] );
 			add_action( 'burst_validate_tasks', [ $this, 'validate_tasks' ] );
 			add_action( 'plugins_loaded', [ $this, 'init_wpcli' ] );
 			add_action( 'burst_scheduled_task_fix_malicious_data_removal', [ $this, 'clean_malicious_data' ] );
-			add_action( 'burst_daily', [ $this, 'test_database_tables' ] );
 			add_action( 'burst_attempt_database_fix', [ $this, 'test_database_tables' ] );
 			add_action( 'burst_weekly', [ $this, 'cleanup_bf_dismissed_tasks' ] );
-			add_action( 'burst_daily', [ $this, 'cleanup_orphaned_block_goals' ] );
+			add_filter( 'burst_daily_jobs', [ $this, 'register_daily_jobs' ] );
 			add_filter( 'burst_menu', [ $this, 'add_ecommerce_menu_item' ] );
 
 			$this->maybe_update_site_scheme();
@@ -427,6 +425,42 @@ class Admin {
 	}
 
 	/**
+	 * Register Admin daily jobs.
+	 *
+	 * @param array<string, array{callback: callable, weight?: string, order?: int}> $jobs Registered daily jobs.
+	 * @return array<string, array{callback: callable, weight?: string, order?: int}>
+	 */
+	public function register_daily_jobs( array $jobs ): array {
+		$jobs['create_js_file']                      = [
+			'callback' => [ $this, 'create_js_file' ],
+			'weight'   => 'light',
+			'order'    => 10,
+		];
+		$jobs['schedule_detect_malicious_data_cron'] = [
+			'callback' => [ $this, 'schedule_detect_malicious_data_cron' ],
+			'weight'   => 'light',
+			'order'    => 20,
+		];
+		$jobs['validate_tasks']                      = [
+			'callback' => [ $this, 'validate_tasks' ],
+			'weight'   => 'light',
+			'order'    => 30,
+		];
+		$jobs['test_database_tables']                = [
+			'callback' => [ $this, 'test_database_tables' ],
+			'weight'   => 'light',
+			'order'    => 40,
+		];
+		$jobs['cleanup_orphaned_block_goals']        = [
+			'callback' => [ $this, 'cleanup_orphaned_block_goals' ],
+			'weight'   => 'light',
+			'order'    => 50,
+		];
+
+		return $jobs;
+	}
+
+	/**
 	 * Handle the dismissal of the anomalous visitor task. The task's "fix"
 	 * button sets burst_clean_data and then dismisses the task in the same
 	 * request, so a dismissal with burst_clean_data set starts the cleanup;
@@ -730,7 +764,10 @@ class Admin {
 	 * A network-wide (de)activation changes the baked values on every site, so the refresh is
 	 * scheduled on the first 100 sites (the get_sites() default). The loop is capped to keep the
 	 * (de)activation request fast: a fatal here would leave the network change unsaved, and
-	 * burst_daily rebuilds the files of the remaining sites within a day.
+	 * burst_daily rebuilds the files of the remaining sites within a day. The loop goes through
+	 * Network_Guard::for_each_site(), which runs it for a network admin and WP-CLI, and for a
+	 * network-active Burst also in cron, an upgrade and its activation. When the guard refuses,
+	 * the refresh is still scheduled for the current site.
 	 *
 	 * @param string $plugin       Plugin file as passed by the (de)activated_plugin hooks.
 	 * @param bool   $network_wide Whether the plugin was (de)activated for the whole network.
@@ -745,10 +782,13 @@ class Admin {
 			return;
 		}
 
-		foreach ( get_sites( [ 'fields' => 'ids' ] ) as $site_id ) {
-			switch_to_blog( (int) $site_id );
+		$ran_for_network = Network_Guard::for_each_site(
+			function (): void {
+				$this->schedule_js_file_refresh();
+			}
+		);
+		if ( ! $ran_for_network ) {
 			$this->schedule_js_file_refresh();
-			restore_current_blog();
 		}
 	}
 
@@ -835,27 +875,101 @@ class Admin {
 	}
 
 	/**
-	 * Add some privacy info.
+	 * Register the suggested privacy policy text with WordPress.
+	 *
+	 * Side effect: adds the text to the privacy policy guide under
+	 * Settings > Privacy.
 	 */
 	public function add_privacy_info(): void {
 		if ( ! function_exists( 'wp_add_privacy_policy_content' ) ) {
 			return;
 		}
-		$content = sprintf(
-		// translators: 1: opening anchor tag to the privacy statement, 2: closing anchor tag.
-			__( 'This website uses Burst Statistics, a Privacy-Friendly Statistics Tool to analyze visitor behavior. For this functionality we (this website) collect anonymized data, stored locally without sharing it with other parties. For more information, please read the %1$s Privacy Statement %2$s from Burst.', 'burst-statistics' ),
+		wp_add_privacy_policy_content(
+			'Burst Statistics',
+			wp_kses_post( wpautop( $this->get_privacy_policy_content(), false ) )
+		);
+	}
+
+	/**
+	 * Build the suggested privacy policy text for the current settings.
+	 *
+	 * The text names what Burst stores in the visitor's browser, which depends
+	 * on how visitors are recognized, and whether a Global Privacy Control
+	 * signal stops tracking. WordPress shows a notice when this text changes,
+	 * so a site owner who switches the recognition mode is told to update the
+	 * privacy page.
+	 *
+	 * @return string Plain text with paragraphs separated by blank lines.
+	 */
+	public function get_privacy_policy_content(): string {
+		$paragraphs   = [];
+		$paragraphs[] = sprintf(
+			// translators: 1: opening anchor tag to the privacy statement, 2: closing anchor tag.
+			__( 'This website uses Burst Statistics to analyze how visitors use the site. The statistics are stored on this website\'s own server and are not shared with other parties. For more information, please read the %1$sPrivacy Statement%2$s from Burst.', 'burst-statistics' ),
 			'<a href="https://burst-statistics.com/legal/privacy-statement/" target="_blank">',
 			'</a>'
 		);
-		// The shortcode renders a button the visitor can use to refuse tracking.
-		// It sits inside the sentence, which its markup allows: the wrapper is a
-		// span, so wpautop's paragraph is not broken by it. Site owners who keep
-		// an older privacy page are unaffected, because this text only reaches
-		// the ones who copy the suggestion again.
-		$content .= "\n\n" . __( 'You can opt out of this analysis at any time:', 'burst-statistics' ) . ' [burst_opt_out]';
-		wp_add_privacy_policy_content(
-			'Burst Statistics',
-			wp_kses_post( wpautop( $content, false ) )
+		$paragraphs[] = $this->get_privacy_policy_recognition_text();
+		if ( $this->get_option_bool( 'enable_do_not_track' ) ) {
+			$paragraphs[] = __( 'If your browser sends a Global Privacy Control or Do Not Track signal, your visit is not tracked.', 'burst-statistics' );
+		}
+		$paragraphs[] = $this->get_privacy_policy_opt_out_text();
+
+		return implode( "\n\n", $paragraphs );
+	}
+
+	/**
+	 * Describe how Burst recognizes visitors, for the privacy policy text.
+	 *
+	 * Follows the tracker: only "cookie" sets the burst_uid cookie, "private_mode"
+	 * hashes the request on the server, and any other value makes the tracker
+	 * send a fingerprint.
+	 *
+	 * @return string One paragraph for the configured privacy level.
+	 */
+	private function get_privacy_policy_recognition_text(): string {
+		$privacy_level = $this->get_option( 'privacy_level', 'cookie' );
+		if ( 'private_mode' === $privacy_level ) {
+			return __( 'Burst uses no cookie to recognize you and does not recognize you across days. Your visit is counted with an identifier made from your IP address and browser, combined with a value that changes daily. Your IP address is not stored with the statistics.', 'burst-statistics' );
+		}
+		if ( 'cookie' !== $privacy_level ) {
+			return __( 'Burst uses no cookie to recognize you. To recognize returning visitors, it creates an identifier from properties of your browser and device, such as screen size, language and browser version.', 'burst-statistics' );
+		}
+		$retention_days = Tracking::get_cookie_retention_days();
+		// The tracker sends nothing when the browser blocks cookies, see
+		// burst_skip_visitor() in burst.js.
+		return sprintf(
+			// translators: 1: cookie name, 2: number of days the cookie is kept.
+			_n(
+				'To recognize returning visitors, Burst places a first-party cookie named %1$s. It holds a random identifier and expires after %2$d day. If your browser blocks cookies, your visit is not counted.',
+				'To recognize returning visitors, Burst places a first-party cookie named %1$s. It holds a random identifier and expires after %2$d days. If your browser blocks cookies, your visit is not counted.',
+				$retention_days,
+				'burst-statistics'
+			),
+			'burst_uid',
+			$retention_days
+		);
+	}
+
+	/**
+	 * Describe how a visitor can opt out, for the privacy policy text.
+	 *
+	 * The shortcode renders a button the visitor can use to refuse tracking.
+	 * It sits inside the sentence, which its markup allows: the wrapper is a
+	 * span, so wpautop's paragraph is not broken by it. The button stores the
+	 * choice in its own cookie (see opt-out.js) unless a consent tool registers a
+	 * consent type through the WP Consent API. That is only known in the browser,
+	 * so the text always names the cookie: naming one that is not set misleads
+	 * less than leaving out one that is.
+	 *
+	 * @return string One paragraph with the opt-out shortcode.
+	 */
+	private function get_privacy_policy_opt_out_text(): string {
+		$text = __( 'You can opt out of this analysis at any time:', 'burst-statistics' ) . ' [burst_opt_out]';
+		return $text . ' ' . sprintf(
+			// translators: %s: cookie name.
+			__( 'Your choice is saved in a cookie named %s for one year.', 'burst-statistics' ),
+			'burst_consent'
 		);
 	}
 
@@ -1213,7 +1327,12 @@ class Admin {
 			\Burst\burst_clear_scheduled_hooks();
 
 			if ( $networkwide && is_multisite() ) {
-				$sites = get_sites();
+				$sites = get_sites(
+					[
+						'network_id' => get_current_network_id(),
+						'number'     => 0,
+					]
+				);
 				if ( count( $sites ) > 0 ) {
 					foreach ( $sites as $site ) {
 						switch_to_blog( (int) $site->blog_id );
@@ -1224,6 +1343,10 @@ class Admin {
 						restore_current_blog();
 					}
 				}
+				/**
+				 * Remove shared data only during the authorized network uninstall.
+				 */
+				do_action( 'burst_delete_network_data' );
 				$this->delete_network_burst_configuration();
 			}
 			$this->delete_all_burst_data();
@@ -1485,7 +1608,7 @@ class Admin {
 		}
 
 		global $wpdb;
-		$wpdb->query( "DELETE FROM {$wpdb->sitemeta} WHERE meta_key LIKE 'burst\_%'" );
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->sitemeta} WHERE meta_key LIKE %s AND site_id = %d", $wpdb->esc_like( 'burst_' ) . '%', get_current_network_id() ) );
 	}
 
 	/**

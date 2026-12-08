@@ -1,3 +1,4 @@
+import type { NetworkLicenseData } from '@/types/burst-settings';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { doAction, getAction } from '@/utils/api';
 
@@ -24,6 +25,7 @@ interface LicenseUpgrade {
  * Interface for license data response.
  */
 interface LicenseData {
+    networkLicense?: NetworkLicenseData;
     licenseStatus: string;
     notices: LicenseNotice[];
     hasSubscriptionInfo: boolean;
@@ -45,6 +47,7 @@ interface LicenseData {
  * Interface for the hook's return value.
  */
 interface UseLicenseDataReturn {
+    networkLicense?: NetworkLicenseData;
     licenseNotices: LicenseNotice[];
     licenseStatus: string;
     hasSubscriptionInfo: boolean;
@@ -103,6 +106,7 @@ const useLicenseData = (): UseLicenseDataReturn => {
         // fallow-ignore-next-line complexity
         placeholderData: (): LicenseData => ({
             licenseStatus: window.burst_settings?.licenseStatus ?? '',
+            networkLicense: window.burst_settings?.networkLicense,
             notices: [],
             hasSubscriptionInfo: false,
             subscriptionExpiration: 0,
@@ -279,6 +283,7 @@ const useLicenseData = (): UseLicenseDataReturn => {
     const encryptedLicenseKey = data?.encryptedLicenseKey ?? '';
 
     return {
+        networkLicense: data?.networkLicense ?? window.burst_settings?.networkLicense,
         licenseNotices,
         licenseStatus,
         isFetching,
