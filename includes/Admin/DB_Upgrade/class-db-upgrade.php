@@ -1467,8 +1467,10 @@ class DB_Upgrade {
 					$is_complete = $this->modify_column_collation( 'burst_uids', "`uid` varchar(64) CHARACTER SET {$stats_uid['charset']} COLLATE {$stats_uid['collation']} NOT NULL" ) && $is_complete;
 				}
 			}
+			// burst_cart is a Pro table: only Pro registers it in the table list,
+			// so in free table_exists() would log it as an unknown table.
 			$cart_table = 'burst_cart';
-			if ( $this->table_exists( $cart_table ) && $this->column_exists( $cart_table, 'uid' ) ) {
+			if ( $this->is_pro() && $this->table_exists( $cart_table ) && $this->column_exists( $cart_table, 'uid' ) ) {
 				$cart_uid = $this->get_column_charset_collate( $cart_table, 'uid' );
 				if ( null !== $cart_uid && $cart_uid['collation'] !== $target_uid['collation'] ) {
 					$is_complete = $this->modify_column_collation( $cart_table, "`uid` varchar(64) CHARACTER SET {$target_uid['charset']} COLLATE {$target_uid['collation']} NOT NULL" ) && $is_complete;
