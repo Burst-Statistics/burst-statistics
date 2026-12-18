@@ -5,6 +5,11 @@ workflow:
     on_job_failure: all
     on_new_commit: interruptible
 
+variables:
+  # Global WP-CLI config for the wp commands every job runs as root: see
+  # tests/e2e/wp-cli.yml for why it pins the CLI context.
+  WP_CLI_CONFIG_PATH: "$CI_PROJECT_DIR/tests/e2e/wp-cli.yml"
+
 .e2e_base_template: &e2e_base
   # Auto-restart flaky e2e runs (race conditions, runner hiccups) up to 2
   # extra attempts; per-test retries are handled by playwright.config.js.
