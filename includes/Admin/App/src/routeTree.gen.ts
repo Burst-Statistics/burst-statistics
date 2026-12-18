@@ -11,6 +11,7 @@
 // Import Routes
 
 import { Route as rootRoute } from './routes/__root'
+import { Route as YearInReviewImport } from './routes/year-in-review'
 import { Route as SubscriptionsImport } from './routes/subscriptions'
 import { Route as StoryImport } from './routes/story'
 import { Route as StatisticsImport } from './routes/statistics'
@@ -29,6 +30,11 @@ import { Route as PageIdImport } from './routes/page.$id'
 import { Route as GoalsGoalIdImport } from './routes/goals.$goalId'
 
 // Create/Update Routes
+
+const YearInReviewRoute = YearInReviewImport.update({
+  path: '/year-in-review',
+  getParentRoute: () => rootRoute,
+} as any)
 
 const SubscriptionsRoute = SubscriptionsImport.update({
   path: '/subscriptions',
@@ -184,6 +190,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SubscriptionsImport
       parentRoute: typeof rootRoute
     }
+    '/year-in-review': {
+      id: '/year-in-review'
+      path: '/year-in-review'
+      fullPath: '/year-in-review'
+      preLoaderRoute: typeof YearInReviewImport
+      parentRoute: typeof rootRoute
+    }
     '/goals/$goalId': {
       id: '/goals/$goalId'
       path: '/$goalId'
@@ -278,6 +291,7 @@ export interface FileRoutesByFullPath {
   '/statistics': typeof StatisticsRoute
   '/story': typeof StoryRoute
   '/subscriptions': typeof SubscriptionsRoute
+  '/year-in-review': typeof YearInReviewRoute
   '/goals/$goalId': typeof GoalsGoalIdRoute
   '/page/$id': typeof PageIdRoute
   '/reporting/$reportingId': typeof ReportingReportingIdRoute
@@ -296,6 +310,7 @@ export interface FileRoutesByTo {
   '/statistics': typeof StatisticsRoute
   '/story': typeof StoryRoute
   '/subscriptions': typeof SubscriptionsRoute
+  '/year-in-review': typeof YearInReviewRoute
   '/goals/$goalId': typeof GoalsGoalIdRoute
   '/page/$id': typeof PageIdRoute
   '/reporting/$reportingId': typeof ReportingReportingIdRoute
@@ -316,6 +331,7 @@ export interface FileRoutesById {
   '/statistics': typeof StatisticsRoute
   '/story': typeof StoryRoute
   '/subscriptions': typeof SubscriptionsRoute
+  '/year-in-review': typeof YearInReviewRoute
   '/goals/$goalId': typeof GoalsGoalIdRoute
   '/page/$id': typeof PageIdRoute
   '/reporting/$reportingId': typeof ReportingReportingIdRoute
@@ -337,6 +353,7 @@ export interface FileRouteTypes {
     | '/statistics'
     | '/story'
     | '/subscriptions'
+    | '/year-in-review'
     | '/goals/$goalId'
     | '/page/$id'
     | '/reporting/$reportingId'
@@ -354,6 +371,7 @@ export interface FileRouteTypes {
     | '/statistics'
     | '/story'
     | '/subscriptions'
+    | '/year-in-review'
     | '/goals/$goalId'
     | '/page/$id'
     | '/reporting/$reportingId'
@@ -372,6 +390,7 @@ export interface FileRouteTypes {
     | '/statistics'
     | '/story'
     | '/subscriptions'
+    | '/year-in-review'
     | '/goals/$goalId'
     | '/page/$id'
     | '/reporting/$reportingId'
@@ -392,6 +411,7 @@ export interface RootRouteChildren {
   StatisticsRoute: typeof StatisticsRoute
   StoryRoute: typeof StoryRoute
   SubscriptionsRoute: typeof SubscriptionsRoute
+  YearInReviewRoute: typeof YearInReviewRoute
   PageIdRoute: typeof PageIdRoute
   TableVariantRoute: typeof TableVariantRoute
 }
@@ -407,6 +427,7 @@ const rootRouteChildren: RootRouteChildren = {
   StatisticsRoute: StatisticsRoute,
   StoryRoute: StoryRoute,
   SubscriptionsRoute: SubscriptionsRoute,
+  YearInReviewRoute: YearInReviewRoute,
   PageIdRoute: PageIdRoute,
   TableVariantRoute: TableVariantRoute,
 }
@@ -433,6 +454,7 @@ export const routeTree = rootRoute
         "/statistics",
         "/story",
         "/subscriptions",
+        "/year-in-review",
         "/page/$id",
         "/table/$variant"
       ]
@@ -476,6 +498,9 @@ export const routeTree = rootRoute
     },
     "/subscriptions": {
       "filePath": "subscriptions.jsx"
+    },
+    "/year-in-review": {
+      "filePath": "year-in-review.jsx"
     },
     "/goals/$goalId": {
       "filePath": "goals.$goalId.jsx",

@@ -53,7 +53,7 @@ const FormsBlock = memo( ({ className = '' }: FormsBlockProps ) => {
 	}
 
 	return (
-		<Block className={ className } data-tour="forms-block">
+		<Block feedbackId="forms" className={ className } data-tour="forms-block">
 			<BlockHeading
 				className="border-b border-gray-200"
 				isLoading={ isLoading }

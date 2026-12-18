@@ -25,6 +25,12 @@ defined( 'ABSPATH' ) || die();
 // The goal the not counting task is about, stored by its cron check.
 $burst_goal_not_counting = Admin_Options::get( Admin_Option_Category::CORE, 'goal_not_counting', [] );
 
+// The error of the last weekly AI suggestions run, stored by that run.
+$burst_ai_opportunities_error = Admin_Options::get( Admin_Option_Category::CORE, 'ai_opportunities_error', [] );
+
+// Suspicious browser/version traffic wave stored by its daily cron check.
+$burst_spam_browser_spike = Admin_Options::get( Admin_Option_Category::CORE, 'spam_browser_spike', [] );
+
 return [
 	[
 		'id'                  => 'bf_notice',
@@ -328,6 +334,82 @@ return [
 		'icon'        => 'warning',
 		'url'         => '#/goals/' . (int) ( $burst_goal_not_counting['id'] ?? 0 ),
 		'dismissible' => true,
+	],
+	[
+		'id'          => 'ai_opportunities_failed',
+		'mainwp'      => false,
+		// Set and cleared by the weekly AI run; the message is the provider's stored reply.
+		'condition'   => [
+			'type'     => 'serverside',
+			'function' => 'Burst\Admin\Opportunities\Opportunities::has_generation_error()',
+		],
+		'msg'         => sprintf(
+			// translators: %s: error message from the AI provider.
+			__( 'Burst could not get this week\'s AI improvement suggestions. Your AI provider replied: %s', 'burst-statistics' ),
+			// Tags are stripped when the error is stored, and the task list runs any markup through DOMPurify; esc_html() here would show &amp; literally.
+			wp_html_excerpt( (string) ( $burst_ai_opportunities_error['message'] ?? '' ), 200, '…' )
+		),
+		'icon'        => 'warning',
+		'url'         => '#/settings/integrations?group=ai',
+		'url_label'   => __( 'Open AI settings', 'burst-statistics' ),
+		'dismissible' => true,
+		'plusone'     => false,
+	],
+	[
+		'id'                  => 'enable_ai_opportunities',
+		'mainwp'              => false,
+		// Shown to every site that has not switched the suggestions on, with or without an AI provider: the provider task below follows once it is on.
+		// dismiss_permanently: once the setting has been on, or the user dismissed this task, it does not return when the setting is switched off later.
+		'condition'           => [
+			'type'     => 'serverside',
+			'function' => '!burst_option_ai_opportunities',
+		],
+		'msg'                 => __( 'Get weekly improvement suggestions for your site from your AI provider. Once a week, Burst then sends it your traffic totals, most visited public pages and referring domains.', 'burst-statistics' ),
+		// An action, not an announcement: 'new' would make it a drip task that waits its turn.
+		'icon'                => 'insight',
+		'fix'                 => 'burst_option_ai_opportunities',
+		'url'                 => '#/settings/integrations?group=ai',
+		'url_label'           => __( 'Open AI settings', 'burst-statistics' ),
+		'dismissible'         => true,
+		'plusone'             => true,
+		'dismiss_permanently' => true,
+	],
+	[
+		'id'          => 'ai_opportunities_no_provider',
+		'mainwp'      => false,
+		'condition'   => [
+			'type'     => 'serverside',
+			'function' => [
+				'burst_option_ai_opportunities',
+				'!Burst\Admin\Opportunities\Opportunities::is_ai_connected()',
+			],
+		],
+		'msg'         => __( 'Weekly AI improvement suggestions are on, but no AI provider is connected, so Burst cannot get them. Connect a provider in WordPress to start.', 'burst-statistics' ),
+		'icon'        => 'warning',
+		'url'         => 'guides/ask-burst-anything-setting-up-the-ai-chat-for-your-analytics',
+		'url_label'   => __( 'How to connect a provider', 'burst-statistics' ),
+		'dismissible' => true,
+		'plusone'     => true,
+	],
+	[
+		'id'          => 'spam_browser_spike',
+		'mainwp'      => false,
+		// Evaluated on the daily cron / validation check only: reads stored spike summary.
+		'condition'   => [
+			'type'     => 'serverside',
+			'function' => 'Burst\Admin\Browser_Spike_Detector::has_active_spike()',
+		],
+		'msg'         => sprintf(
+			// translators: 1: browser name and version, 2: percentage of recent sessions.
+			__( 'Unusual traffic spike from %1$s (%2$s%% of recent sessions). Review blocking settings to exclude automated traffic.', 'burst-statistics' ),
+			esc_html( trim( (string) ( $burst_spam_browser_spike['browser'] ?? '' ) . ' ' . (string) ( $burst_spam_browser_spike['browser_version'] ?? '' ) ) ),
+			(int) round( (float) ( $burst_spam_browser_spike['share'] ?? 0 ) * 100 )
+		),
+		'icon'        => 'warning',
+		'url'         => '#/settings/advanced?group=tracking',
+		'url_label'   => __( 'Review blocking settings', 'burst-statistics' ),
+		'dismissible' => true,
+		'plusone'     => false,
 	],
 	[
 		'id'                  => 'import_statistics_data',

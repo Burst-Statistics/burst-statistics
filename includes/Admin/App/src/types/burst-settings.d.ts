@@ -137,6 +137,9 @@ export interface BurstSettings {
 
 	/** PHP may localize as boolean or `"1"` / `"0"`. */
 	is_pro: boolean | string;
+
+	/** The year in review: the story year and whether the dashboard links to it. */
+	year_in_review?: { year: number; show_entry: boolean };
 	plugin_url: string;
 	installed_by?: string;
 	rest_url: string;

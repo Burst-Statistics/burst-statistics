@@ -118,7 +118,12 @@ function getSections( steps: TourStep[] = []): TourSection[] {
 			startStepId: contentStep?.id || '',
 			stepIds: matchingSteps.map( ( s ) => s.id )
 		};
-	});
+	})
+
+		// A section without steps, such as Goals in essentials mode, would
+		// count in the progress and send "next section" to a page that is gone.
+		// Without any steps loaded, keep every section.
+		.filter( ( section ) => 0 === stepList.length || 0 < section.stepIds.length );
 }
 
 export const TOUR_SECTIONS: TourSection[] = getSections();
@@ -145,6 +150,12 @@ export function getSectionById( sectionId: string, steps: TourStep[] = []): Tour
 	const found = sections.find( ( section ) => section.id === sectionId );
 	if ( found ) {
 		return found;
+	}
+
+	// With steps loaded, a missing section has no steps (Goals in essentials
+	// mode), so its route may be gone too.
+	if ( 0 < stepList.length ) {
+		return undefined;
 	}
 	const def = SECTION_DEFINITIONS.find( ( s ) => s.id === sectionId );
 	if ( def ) {

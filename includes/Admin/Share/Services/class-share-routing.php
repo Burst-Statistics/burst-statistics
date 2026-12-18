@@ -3,6 +3,7 @@
 namespace Burst\Admin\Share\Services;
 
 use Burst\Admin\Reports\DomainTypes\Report_Date_Range;
+use Burst\Admin\Reports\DomainTypes\Report_Format;
 use Burst\Admin\Reports\Report;
 use Burst\Admin\Statistics\Statistics_Data;
 use Burst\Traits\Admin_Helper;
@@ -69,31 +70,37 @@ class Share_Routing {
 	public function get_endpoint_tab_map(): array {
 		$map = [
 			// Statistics / Insights tab (shareable).
-			'data/insights'                => 'statistics',
-			'data/compare'                 => 'statistics',
-			'data/devicesTitleAndValue'    => 'statistics',
-			'data/devicesSubtitle'         => 'statistics',
-			'data/reading_engagement'      => 'engagement',
+			'data/insights'                 => 'statistics',
+			'data/compare'                  => 'statistics',
+			'data/devicesTitleAndValue'     => 'statistics',
+			'data/devicesSubtitle'          => 'statistics',
+			'data/reading_engagement'       => 'engagement',
 
 			// Sources tab — the world map (country data) is free.
-			'data/geo'                     => 'sources',
+			'data/geo'                      => 'sources',
 
 			// Dashboard tab (NOT shareable). The goals block only exists on the
 			// dashboard and counts from the creation of a goal, not a period.
-			'data/goals'                   => 'dashboard',
-			'data/live-goals'              => 'dashboard',
-			'data/live-traffic'            => 'dashboard',
-			'data/live-visitors'           => 'dashboard',
-			'data/today'                   => 'dashboard',
-			'get_action/otherpluginsdata'  => 'dashboard',
-			'get_action/tracking'          => 'dashboard',
-			'get_action/get_article_data'  => 'dashboard',
-			'get_action/tasks'             => 'dashboard',
-			'do_action/fix_task'           => 'dashboard',
-			'do_action/dismiss_task'       => 'dashboard',
-			'do_action/plugin_actions'     => 'dashboard',
+			'data/goals'                    => 'dashboard',
+			'data/live-goals'               => 'dashboard',
+			'data/live-traffic'             => 'dashboard',
+			'data/live-visitors'            => 'dashboard',
+			'data/today'                    => 'dashboard',
+			'get_action/otherpluginsdata'   => 'dashboard',
+			'get_action/tracking'           => 'dashboard',
+			'get_action/get_article_data'   => 'dashboard',
+			'get_action/tasks'              => 'dashboard',
+			'get_action/opportunities'      => 'dashboard',
+			'do_action/fix_task'            => 'dashboard',
+			'do_action/dismiss_task'        => 'dashboard',
+			'do_action/dismiss_opportunity' => 'dashboard',
+			'do_action/snooze_opportunity'  => 'dashboard',
+			'do_action/plugin_actions'      => 'dashboard',
 
-			'get_action/story-report-data' => 'story',
+			'get_action/story-report-data'  => 'story',
+
+			// The year in review: its own share links and the year in review report.
+			'data/year-in-review'           => 'year-in-review',
 		];
 
 		/**
@@ -408,7 +415,7 @@ class Share_Routing {
 		}
 
 		if ( $report_id > 0 ) {
-			return 'story' === $requested_tab;
+			return Report_Format::share_tab( ( new Report( $report_id ) )->format ) === $requested_tab;
 		}
 
 		return $this->is_tab_shared( $requested_tab );
@@ -760,6 +767,11 @@ class Share_Routing {
 
 		// Get the report to check its content.
 		$report = new Report( $report_id );
+
+		// The link of a year in review report opens the year in review only.
+		if ( 'year-in-review' === $resolved_tab ) {
+			return ! empty( $report->id ) && $report->enabled && Report_Format::YEAR_IN_REVIEW === $report->format;
+		}
 		// Report::to_array() hides a disabled report from its link; its data follows.
 		if ( empty( $report->id ) || ! $report->enabled ) {
 			return false;

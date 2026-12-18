@@ -159,7 +159,7 @@ export function SubscriptionForecastChartBlock(): JSX.Element {
 	);
 
 	return (
-		<Block className="row-span-1 @lg:col-span-12 group/root">
+		<Block feedbackId="subscription_forecast" className="row-span-1 @lg:col-span-12 group/root">
 			<BlockHeading
 				title={
 					<MetricInfo metricKey="subscription_forecast_chart" side="bottom">

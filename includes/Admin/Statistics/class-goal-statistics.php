@@ -25,7 +25,7 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 		 *
 		 * @var string
 		 */
-		public const BUILD = '3.7.7';
+		public const BUILD = '3.7.8';
 
 		/**
 		 * A goal without conversions for this long, while its page gets visitors, is not counting.
@@ -50,6 +50,25 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 		public function init(): void {
 			add_action( 'burst_install_tables', [ $this, 'install_goal_statistics_table' ], 10 );
 			add_action( 'burst_dismiss_task', [ $this, 'remember_dismissed_goal' ] );
+			add_action( 'burst_after_save_field', [ $this, 'validate_goal_task_after_essentials_change' ] );
+		}
+
+		/**
+		 * Have the "stopped counting" task checked soon after essentials mode
+		 * is saved. Turning it on hides the Goals page the task links to, so the
+		 * task should not wait for the daily check to go away.
+		 *
+		 * @param string $field_id The saved field.
+		 */
+		public function validate_goal_task_after_essentials_change( string $field_id ): void {
+			if ( 'essentials_mode' !== $field_id ) {
+				return;
+			}
+
+			$tasks = \Burst\burst_loader()->admin->tasks ?? null;
+			if ( null !== $tasks ) {
+				$tasks->schedule_task_validation();
+			}
 		}
 
 		/**
@@ -639,8 +658,16 @@ if ( ! class_exists( 'Goal_Statistics' ) ) {
 		 */
 		public static function has_not_counting_goal(): bool {
 			$statistics = new self();
-			$goals      = ( new Goals() )->get_goals();
-			$health     = $statistics->get_goals_health( $goals );
+
+			// Essentials mode stops goal tracking and hides the Goals page the
+			// task links to, so every goal "stopping" is expected, not a problem.
+			if ( ! $statistics->is_feature_enabled( 'goals' ) ) {
+				Admin_Options::delete( Admin_Option_Category::CORE, 'goal_not_counting' );
+				return false;
+			}
+
+			$goals  = ( new Goals() )->get_goals();
+			$health = $statistics->get_goals_health( $goals );
 			if ( empty( $health ) && ! empty( $goals ) ) {
 				return ! empty( Admin_Options::get( Admin_Option_Category::CORE, 'goal_not_counting', [] ) );
 			}

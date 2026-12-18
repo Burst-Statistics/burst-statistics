@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunk_burst_statistics_burst_statistics=self.webpackChunk_burst_statistics_burst_statistics||[]).push([[1838],{31838(s,t,e){e.r(t),e.d(t,{component:()=>l});var i=e(10790),a=e(51609);const c=(0,a.lazy)(()=>Promise.all([e.e(7599),e.e(6940),e.e(3216)]).then(e.bind(e,33216))),l=()=>(0,i.jsx)(a.Suspense,{fallback:null,children:(0,i.jsx)(c,{})})}}]);

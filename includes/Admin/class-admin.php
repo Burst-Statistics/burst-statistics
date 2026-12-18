@@ -30,12 +30,15 @@ use Burst\Admin\Events\Events;
 use Burst\Admin\Export\Export_Manager;
 use Burst\Admin\Import\Import_Manager;
 use Burst\Admin\Integrations\Integrations_Settings;
+use Burst\Admin\Opportunities\Opportunities;
 use Burst\Admin\Search_Console\Search_Console;
 use Burst\Admin\Engagement\Page_Weight;
+use Burst\Admin\Feedback\Feedback;
 use Burst\Admin\Engagement\Reading_Engagement;
 use Burst\Admin\Share\Share;
 use Burst\Admin\Tour\Tour;
 use Burst\Admin\Uptime\Uptime;
+use Burst\Admin\Year_In_Review\Year_In_Review;
 use Burst\Admin\Geo_Ip\Geo_Ip;
 use Burst\Admin\Statistics\Geo_Statistics;
 use Burst\Admin\Statistics\Green_Hosting;
@@ -162,6 +165,8 @@ class Admin {
 			$reading_engagement->init();
 			$page_weight = new Page_Weight();
 			$page_weight->init();
+			$feedback = new Feedback();
+			$feedback->init();
 			$reports = new Reports();
 			$reports->init();
 			$reports_logs = Report_Logs::instance();
@@ -199,6 +204,10 @@ class Admin {
 
 			$this->tasks = new Tasks();
 			add_action( 'burst_tour_completed', [ $this->tasks, 'on_tour_completed' ] );
+
+			$opportunities = new Opportunities();
+			$opportunities->init();
+
 			$widget = new Dashboard_Widget();
 			$widget->init();
 
@@ -210,6 +219,12 @@ class Admin {
 
 			$traffic_peak = new Traffic_Peak();
 			$traffic_peak->init();
+
+			$year_in_review = new Year_In_Review();
+			$year_in_review->init();
+
+			$browser_spike_detector = new Browser_Spike_Detector();
+			$browser_spike_detector->init();
 
 			// Always initialized: it listens for the opt-in, and gates the sends itself.
 			$data_sharing = new Data_Sharing();

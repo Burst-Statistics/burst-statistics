@@ -134,3 +134,14 @@ test( 'calculateAnchoredCoords viewport mode computes dynamic maxHeight and clam
 		assert.strictEqual( resolveViewportMaxHeight( 600 ), 180 );
 	});
 });
+
+test( 'calculateAnchoredCoords center mode puts the caret on a small icon trigger', () => {
+	withMockDomEnv({ innerWidth: 1280, scrollY: 0, scrollX: 0 }, () => {
+
+		// A 26px icon at x=300: its centre is 313, so the caret (14px wide, 20px minimum offset) is centred at 313.
+		const coords = calculateAnchoredCoords( makeTrigger( 300, 26, 100 ), 'center', 'document' );
+		assert.equal( coords.left, 286 );
+		assert.equal( coords.arrowLeft, 20 );
+		assert.equal( coords.left + coords.arrowLeft + 7, 313 );
+	});
+});

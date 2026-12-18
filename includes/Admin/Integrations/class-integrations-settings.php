@@ -46,13 +46,17 @@ class Integrations_Settings {
 		$integrations_item = [
 			'id'          => 'integrations',
 			'title'       => __( 'Integrations', 'burst-statistics' ),
-			'description' => __( 'Manage integrations with WooCommerce, Easy Digital Downloads, Form plugins, and Google Search Console.', 'burst-statistics' ),
+			'description' => __( 'Manage integrations with WooCommerce, Easy Digital Downloads, Form plugins, Google Search Console, and AI: the Abilities API for AI agents, weekly AI improvement suggestions and AI crawler detection.', 'burst-statistics' ),
 			'group_id'    => 'integrations',
 			'icon'        => 'plug',
 			'groups'      => [
 				[
 					'id'    => 'integrations',
 					'title' => __( 'Plugin integrations', 'burst-statistics' ),
+				],
+				[
+					'id'    => 'ai',
+					'title' => __( 'AI', 'burst-statistics' ),
 				],
 			],
 		];

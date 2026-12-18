@@ -129,13 +129,19 @@ class Endpoint_Test {
 		}
 		// otherwise try with file_get_contents.
 
+		// Send the User-Agent wp_remote_post() sends: firewalls such as AIOS ban the
+		// server's own IP for a POST with a blank User-Agent and Referer.
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core's HTTP API User-Agent filter.
+		$user_agent = apply_filters( 'http_headers_useragent', 'WordPress/' . get_bloginfo( 'version' ) . '; ' . get_bloginfo( 'url' ), $url );
+
 		// use key 'http' even if you send the request to https://...
 		$options = [
 			'http' => [
-				'header'  => "Content-type: application/x-www-form-urlencoded\r\n",
-				'method'  => 'POST',
-				'content' => http_build_query( $data ),
-				'timeout' => 5,
+				'header'     => "Content-type: application/x-www-form-urlencoded\r\n",
+				'method'     => 'POST',
+				'content'    => http_build_query( $data ),
+				'timeout'    => 5,
+				'user_agent' => $user_agent,
 			],
 			'ssl'  => [
 				'verify_peer'      => false,

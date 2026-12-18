@@ -42,7 +42,7 @@ const EventsBlock = memo( ({ className = '' }: EventsBlockProps ) => {
 	});
 
 	return (
-		<Block className={ className }>
+		<Block feedbackId="events" className={ className }>
 			<BlockHeading
 				className="border-b border-gray-200"
 				isLoading={ isLoading }

@@ -91,7 +91,7 @@ export async function deleteCampaignLink( linkId: number ): Promise<DeleteCampai
 }
 
 /**
- * Search published posts for the Campaigns block "+ Create link" target picker.
+ * Search published posts for the Campaigns block "Create campaign link" target picker.
  *
  * @param {string} search - Search query.
  * @return {Promise<CampaignPickerPost[]>} Matching post list.

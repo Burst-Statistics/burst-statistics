@@ -1,6 +1,7 @@
 import { useWizardStore } from '@/store/reports/useWizardStore';
 import { LivePreviewClassic } from '@/components/Reporting/ReportWizard/Preview/LivePreviewClassic';
 import { LivePreviewBlocks } from '@/components/Reporting/ReportWizard/Preview/LivePreviewBlocks';
+import { LivePreviewYearInReview } from '@/components/Reporting/ReportWizard/Preview/LivePreviewYearInReview';
 import { __ } from '@wordpress/i18n';
 
 export const LivePreview = () => {
@@ -15,7 +16,9 @@ export const LivePreview = () => {
 				</p>
 			</div>
 
-			{'classic' === format ? <LivePreviewClassic className='relative flex-1 min-h-0 py-4 px-6 h-full overflow-y-auto burst-scroll' /> : <LivePreviewBlocks className='relative flex-1 min-h-0 h-full' />}
+			{'year_in_review' === format && <LivePreviewYearInReview className='relative flex-1 min-h-0 py-8 px-6 h-full overflow-y-auto burst-scroll' />}
+			{'classic' === format && <LivePreviewClassic className='relative flex-1 min-h-0 py-4 px-6 h-full overflow-y-auto burst-scroll' />}
+			{'story' === format && <LivePreviewBlocks className='relative flex-1 min-h-0 h-full' />}
 
 		</div>
 	);

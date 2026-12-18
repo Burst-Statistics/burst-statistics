@@ -68,6 +68,13 @@ class Query_Executor {
 	public bool $failed = false;
 
 	/**
+	 * Whether the last run returned no rows because another process was
+	 * already running the same query (single-flight). The empty result then
+	 * says nothing about the data.
+	 */
+	public bool $deferred = false;
+
+	/**
 	 * Create a new Query_Executor instance.
 	 */
 	public static function create(): self {
@@ -214,6 +221,7 @@ class Query_Executor {
 
 		$this->timed_out   = false;
 		$this->failed      = false;
+		$this->deferred    = false;
 		$is_single_row     = ( 'get_row' === $method );
 		$stress_iterations = $this->get_stress_test_query_iterations();
 		$cache_key         = '';
@@ -255,6 +263,7 @@ class Query_Executor {
 					}
 
 					// Leader is running; bail to avoid duplicate heavy query.
+					$this->deferred = true;
 					return $this->empty_result( $method );
 				}
 			}

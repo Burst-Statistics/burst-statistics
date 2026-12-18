@@ -3,6 +3,7 @@ import { __ } from '@wordpress/i18n';
 import useTasks from '@/store/useTasksStore';
 import { useEffect } from 'react';
 import { LiveVisitorTaskElement } from '@/components/Dashboard/LiveVisitorTaskElement';
+import { useTaskConditionRegistry } from '@/hooks/useTaskConditionRegistry';
 import { AnimatePresence, motion, Variants } from 'framer-motion';
 import { listSlideAnimation } from './listAnimations';
 
@@ -65,6 +66,7 @@ export type TaskProp = {
 	label?: string;
 	status?: string;
 	url?: string;
+	url_label?: string;
 	fix?: string;
 
 	/**
@@ -204,6 +206,30 @@ const renderClientTasks = ( tasks: TaskProp[]): React.ReactElement[] => {
 			</motion.div>
 		);
 	});
+};
+
+/**
+ * Count the number of currently visible tasks in the Tasks section, including
+ * conditional client-side tasks such as live visitors when active.
+ *
+ * @return { number } Visible task count.
+ */
+export const useVisibleTasksCount = (): number => {
+	const tasks = useTasks( ( state ) => state.tasks );
+	const loading = useTasks( ( state ) => state.loading );
+	const liveVisitorsCondition = useTaskConditionRegistry( 'live_visitors' );
+
+	if ( loading ) {
+		return 0;
+	}
+
+	return tasks.filter( ( task: TaskProp ) => {
+		if ( 'clientside' === task.condition.type && 'live_visitors' === task.id ) {
+			return Boolean( liveVisitorsCondition && liveVisitorsCondition.condition() );
+		}
+
+		return true;
+	}).length;
 };
 
 export default Tasks;

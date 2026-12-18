@@ -100,7 +100,8 @@ const buildFilteredGroups = ({
 			})
 			.filter( Boolean );
 
-		if ( 0 < groupFields.length ) {
+		// A group whose fields are all 'hidden' (e.g. a feature the site cannot run) would render as an empty block.
+		if ( groupFields.some( ( setting ) => 'hidden' !== setting.type ) ) {
 			grouped.push({ ...group, fields: groupFields });
 		}
 	});

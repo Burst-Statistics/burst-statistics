@@ -7,8 +7,7 @@ import SwitchInput from '@/components/Inputs/SwitchInput';
 import Icon from '@/utils/Icon';
 import { formatNumber } from '@/utils/formatting';
 import { useAICrawlerData, type AICrawlerSummary, type AICrawlerLogUploadResult } from '@/hooks/useAICrawlerData';
-import AICrawlerUploadSummary from '@/components/Sources/AICrawlerUploadSummary';
-import AICrawlerUploadProgressLabel from '@/components/Sources/AICrawlerUploadProgressLabel';
+import AICrawlerLogUploadBox from '@/components/Sources/AICrawlerLogUploadBox';
 import WizardStepBar from '@/components/Common/Wizard/WizardStepBar';
 import { CollapsibleSection } from '@/components/Editor/CollapsibleSection';
 
@@ -74,6 +73,7 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 		bots_seen?: number;
 		sample_lines?: string[];
 		error?: string | null;
+		error_code?: string | null;
 	} | null>( null );
 
 	// Log upload state.
@@ -255,6 +255,7 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 				bots_seen?: number;
 				sample_lines?: string[];
 				error?: string | null;
+				error_code?: string | null;
 			};
 			setLogReport( report );
 		} catch ( err: unknown ) {
@@ -278,10 +279,10 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 		try {
 			const res = await saveLog({ path: targetPath }) as { success?: boolean; message?: string };
 			if ( false === res?.success ) {
-				setLogReport({
-					is_valid: false,
-					error: res.message || __( 'Failed to save server log path.', 'burst-statistics' )
-				});
+
+				// A refused save passes on only its message, so the test report supplies
+				// the error code, such as the archive error that offers the upload control.
+				await handleTestLogFile( targetPath );
 				return;
 			}
 			startFirstDataSync( 'log' );
@@ -542,68 +543,14 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 							</div>
 						</div>
 
-						{ /* Log Upload Box */ }
-						<div className="flex flex-col gap-3 rounded-lg border border-dashed border-gray-300 bg-gray-50/70 p-4">
-							<div className="flex flex-col gap-1">
-								<span className="text-xs font-semibold text-text-black">
-									{ __( 'AI crawler audit: Upload a server log', 'burst-statistics' ) }
-								</span>
-								<p className="text-xs text-text-gray">
-									{ __( 'Download your access log (.log or .gz) from your hosting control panel (such as cPanel or Plesk) and upload it here. Burst aggregates bot requests and immediately deletes the raw log file.', 'burst-statistics' ) }
-								</p>
-							</div>
-
-							{ uploadResult ? (
-								<div className="flex flex-col gap-2 rounded border border-green-200 bg-green-50 p-3 text-xs text-green-900">
-									<div className="flex items-center gap-2 font-semibold">
-										<Icon name="circle-check" size={ 16 } className="text-green-700 shrink-0" />
-										<span>{ __( 'Log parsed successfully!', 'burst-statistics' ) }</span>
-									</div>
-									<AICrawlerUploadSummary result={ uploadResult } />
-									<div className="pt-1">
-										<ButtonInput
-											btnVariant="primary"
-											size="sm"
-											onClick={ handleFinishAndClose }
-										>
-											{ __( 'View in dashboard', 'burst-statistics' ) }
-										</ButtonInput>
-									</div>
-								</div>
-							) : (
-								<div className="flex flex-wrap items-center gap-3">
-									<label className="cursor-pointer">
-										<input
-											type="file"
-											accept=".log,.txt,.gz"
-											disabled={ isUploadingLog }
-											onChange={ ( e ) => {
-												const file = e.target.files?.[0];
-
-												// Cleared, so picking the same file again to continue its upload fires a change.
-												e.target.value = '';
-												if ( file ) {
-													handleUploadLogFile( file );
-												}
-											} }
-											className="sr-only"
-										/>
-										<span className="inline-flex items-center justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-text-black shadow-xs hover:bg-gray-50">
-											{ isUploadingLog ? <AICrawlerUploadProgressLabel progress={ logUploadProgress } /> : __( 'Upload a server log', 'burst-statistics' ) }
-										</span>
-									</label>
-									<span className="text-xs text-text-gray-light">
-										{ __( 'Accepts .log and .gz files', 'burst-statistics' ) }
-									</span>
-								</div>
-							) }
-
-							{ Boolean( uploadError ) && (
-								<p className="text-xs text-red-600 font-medium">
-									{ uploadError }
-								</p>
-							) }
-						</div>
+						<AICrawlerLogUploadBox
+							uploadResult={ uploadResult }
+							uploadError={ uploadError }
+							isUploadingLog={ isUploadingLog }
+							logUploadProgress={ logUploadProgress }
+							onUpload={ handleUploadLogFile }
+							onFinish={ handleFinishAndClose }
+						/>
 
 						{ /* Keep / Continue Minimum tracking button */ }
 						<div className="pt-2">
@@ -972,6 +919,18 @@ export const AICrawlerSetupWizard: React.FC<AICrawlerSetupWizardProps> = ({
 						) }
 					</div>
 				</div>
+			)}
+
+			{ /* An archive can't be followed as the live log, but it can be uploaded. */ }
+			{ 'gzip_archive' === logReport?.error_code && (
+				<AICrawlerLogUploadBox
+					uploadResult={ uploadResult }
+					uploadError={ uploadError }
+					isUploadingLog={ isUploadingLog }
+					logUploadProgress={ logUploadProgress }
+					onUpload={ handleUploadLogFile }
+					onFinish={ handleFinishAndClose }
+				/>
 			)}
 
 			{ /* Sample Log Lines Collapsible */ }

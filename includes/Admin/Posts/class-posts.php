@@ -374,19 +374,13 @@ class Posts {
 			return $join . $this->build_positive_only_join_sql( $start, $end, $post_types, $target_query );
 		}
 
-		$dict_table       = $wpdb->prefix . 'burst_page_urls';
-		$negative_to_post = Post_Pageviews_Lookup::get_archive_negative_page_map( $post_types, $target_query );
-		$case_clauses     = [];
-		$case_params      = [];
-		foreach ( $negative_to_post as $negative_page_id => $target_post_id ) {
-			$case_clauses[] = 'WHEN raw_stats.page_id = %d THEN %d';
-			$case_params[]  = (int) $negative_page_id;
-			$case_params[]  = (int) $target_post_id;
-		}
+		// Negative ids resolve through their dictionary row only: the weekly
+		// claim pass (Unclaimed_Page_Urls) gives a post's unclaimed rows their
+		// post id, so this SQL does not grow with the number of such rows.
+		$dict_table = $wpdb->prefix . 'burst_page_urls';
 
-		$extra_when_sql = ! empty( $case_clauses ) ? ' ' . implode( ' ', $case_clauses ) : '';
-
-		// Restrict burst_statistics aggregation to candidate post IDs and associated negative IDs.
+		// Restrict burst_statistics aggregation to candidate post IDs and the
+		// negative IDs of dictionary rows claimed by one of them.
 		$where_params  = [];
 		$where_clauses = [];
 
@@ -414,14 +408,7 @@ class Posts {
 			$where_params       = array_merge( $where_params, $post_types, $post_types );
 		}
 
-		$neg_ids = array_map( 'intval', array_keys( $negative_to_post ) );
-		if ( ! empty( $neg_ids ) ) {
-			$neg_placeholders = implode( ',', array_fill( 0, count( $neg_ids ), '%d' ) );
-			$where_clauses[]  = "( ({$positive_where}) OR raw_stats_table.page_id IN ({$neg_placeholders}) )";
-			$where_params     = array_merge( $where_params, $neg_ids );
-		} else {
-			$where_clauses[] = "({$positive_where})";
-		}
+		$where_clauses[] = "({$positive_where})";
 
 		if ( $start > 0 ) {
 			$where_clauses[] = 'raw_stats_table.time >= %d AND raw_stats_table.time <= %d';
@@ -430,7 +417,7 @@ class Posts {
 		}
 
 		$stats_where_sql = implode( ' AND ', $where_clauses );
-		$params          = array_merge( $case_params, $where_params );
+		$params          = $where_params;
 
 		$subquery_sql = " LEFT JOIN (
 			SELECT mapped.resolved_page_id AS page_id, SUM(mapped.raw_count) AS pageview_count
@@ -438,7 +425,7 @@ class Posts {
 				SELECT
 					CASE
 						WHEN raw_stats.page_id > 0 THEN raw_stats.page_id
-						WHEN dict.page_id > 0 THEN dict.page_id{$extra_when_sql}
+						WHEN dict.page_id > 0 THEN dict.page_id
 						ELSE 0
 					END AS resolved_page_id,
 					raw_stats.raw_count
@@ -455,7 +442,7 @@ class Posts {
 		) burst_stats ON {$wpdb->posts}.ID = burst_stats.page_id";
 
 		if ( ! empty( $params ) ) {
-			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- dynamic CASE and WHERE placeholders match $params exactly.
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- dynamic WHERE placeholders match $params exactly.
 			$join .= (string) $wpdb->prepare( $subquery_sql, $params );
 		} else {
 			$join .= $subquery_sql;

@@ -181,9 +181,18 @@ class Frontend {
 
 	/**
 	 * After activation, redirect the user to the settings page.
+	 *
+	 * Side effect: deletes the burst_redirect_to_settings_page transient, then redirects and exits.
 	 */
 	public function maybe_redirect_to_settings_page(): void {
 		if ( ! is_admin() || wp_doing_ajax() || wp_doing_cron() || wp_is_serving_rest_request() ) {
+			return;
+		}
+
+		// WP-CLI 3 loads `wp plugin` and `wp theme` commands as an administrator in the admin
+		// context, so the redirect's exit would end the command silently with exit code 0.
+		// The transient stays, so the user still lands on the settings page in the browser.
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			return;
 		}
 
@@ -667,14 +676,7 @@ class Frontend {
 	 * enabled and the tracking script itself loads.
 	 */
 	private function should_load_events_scripts(): bool {
-		return $this->get_option_bool( 'enable_custom_events' ) && ! $this->is_headless() && ! $this->exclude_from_tracking();
-	}
-
-	/**
-	 * Whether tracking runs headless, in which case no tracking scripts are enqueued.
-	 */
-	private function is_headless(): bool {
-		return (bool) apply_filters( 'burst_is_headless', defined( 'BURST_HEADLESS_DOMAIN' ) || $this->get_option_bool( 'headless' ) );
+		return $this->get_option_bool( 'enable_custom_events' ) && ! $this->exclude_from_tracking();
 	}
 
 	/**
@@ -759,11 +761,6 @@ class Frontend {
 	public function enqueue_burst_tracking_script( string $hook ): void {
 		// fix phpcs warning.
 		unset( $hook );
-		// don't enqueue if headless.
-		if ( $this->is_headless() ) {
-			return;
-		}
-
 		if ( ! $this->exclude_from_tracking() ) {
 			$prefix                  = 'burst';
 			$in_footer               = $this->get_option_bool( 'enable_turbo_mode' );

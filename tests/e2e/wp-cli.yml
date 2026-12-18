@@ -1,0 +1,6 @@
+# WP-CLI 3 runs commands in the "admin" context by default, which fires
+# admin_init. Plugins that redirect there (MainWP, activation wizards) then
+# end the command with exit code 0 and no output, so a plugin activation or
+# "plugin is-installed" check silently does nothing. CI uses the CLI context,
+# the WP-CLI 2 default, so wp commands run the same as before the upgrade.
+context: cli

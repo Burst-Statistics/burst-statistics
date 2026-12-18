@@ -2,6 +2,7 @@
 namespace Burst\Admin\AutoInstaller;
 
 use Burst\Admin\Admin_Options;
+use Burst\Admin\Filesystem;
 use Burst\Admin\DomainTypes\Admin_Option_Category;
 use Burst\TeamUpdraft\Installer\Installer;
 use Burst\TeamUpdraft\RestResponse\RestResponse;
@@ -600,18 +601,17 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 				$message = 'Nonce verification failed.';
 			}
 
-			global $wp_filesystem;
-			if ( ! $wp_filesystem || ! is_a( $wp_filesystem, 'WP_Filesystem_Base' ) ) {
-				require_once ABSPATH . 'wp-admin/includes/file.php';
-				WP_Filesystem();
-			}
-
 			if ( ! $error && ! $this->has_permission() ) {
 				$error   = true;
 				$message = 'You do not have permission to install plugins!';
 			}
 
 			if ( ! $error ) {
+				$wp_filesystem = Filesystem::connect();
+				if ( null === $wp_filesystem ) {
+					return $this->filesystem_unavailable_response();
+				}
+
 				if ( defined( $this->plugin_constant ) ) {
 					deactivate_plugins( $this->slug );
 				}
@@ -651,6 +651,22 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 			}
 
 			return $this->response( ! $error, $response );
+		}
+
+
+		/**
+		 * The error response for a step that needs the filesystem when it cannot connect.
+		 */
+		private function filesystem_unavailable_response(): \WP_REST_Response {
+			return $this->response(
+				false,
+				[
+					'success' => false,
+					'message' => Filesystem::unavailable_message(),
+				],
+				'',
+				200
+			);
 		}
 
 
@@ -778,15 +794,11 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 							$message = __( 'An error occurred, please try again.', 'burst-statistics' );
 							break;
 					}
-					global $wp_filesystem;
-					if ( ! $wp_filesystem || ! is_a( $wp_filesystem, 'WP_Filesystem_Base' ) ) {
-						require_once ABSPATH . 'wp-admin/includes/file.php';
-						WP_Filesystem();
-					}
-
-					// in case of failure, rename back to default.
-					$new_dir = get_transient( 'burst_upgrade_dir_' . $this->slug );
-					if ( $new_dir ) {
+					// in case of failure, rename back to default. Without a filesystem the
+					// folder stays renamed; the license error is reported either way.
+					$new_dir       = get_transient( 'burst_upgrade_dir_' . $this->slug );
+					$wp_filesystem = is_string( $new_dir ) && '' !== $new_dir ? Filesystem::connect() : null;
+					if ( null !== $wp_filesystem ) {
 						if ( $wp_filesystem->is_file( $new_dir ) ) {
 							$default_file = trailingslashit( WP_PLUGIN_DIR ) . $this->slug;
 							$default_dir  = dirname( $default_file );
@@ -900,11 +912,9 @@ if ( ! class_exists( 'Auto_Installer' ) ) {
 				require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 				require_once ABSPATH . 'wp-admin/includes/plugin-install.php';
 				require_once ABSPATH . 'wp-admin/includes/plugin.php';
-				if ( ! function_exists( 'request_filesystem_credentials' ) ) {
-					require_once ABSPATH . 'wp-admin/includes/file.php';
+				if ( null === Filesystem::connect() ) {
+					return $this->filesystem_unavailable_response();
 				}
-
-				WP_Filesystem();
 
 				$verify_callback = function ( $reply, string $package ) use ( $version ) {
 					return $this->verify_package( $reply, $package, $version );

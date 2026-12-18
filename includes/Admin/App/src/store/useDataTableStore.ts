@@ -1,6 +1,7 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
 import {resolveTableColumns} from '@/utils/resolveTableColumns';
+import {DATATABLE_STORAGE_VERSION, migrateDataTableStorage} from './migrateDataTableStorage';
 
 /**
  * The column option fields the column resolver reads.
@@ -34,6 +35,7 @@ interface DataTableState {
     setSelectedConfig: ( id: string, value: string ) => void;
     getColumns: ( configKey: string, defaultColumns: string[], columnsOptions: Record<string, ColumnOption> ) => string[];
     setColumns: ( configKey: string, columns: string[], availableColumns: string[]) => void;
+    rememberKnownColumns: ( configKey: string, availableColumns: string[]) => void;
 
     getSortConfig: ( configKey: string, defaultSort?: SortConfig ) => SortConfig | undefined;
     setSortConfig: ( configKey: string, sortConfig: SortConfig ) => void;
@@ -92,6 +94,22 @@ export const useDataTableStore = create<DataTableState>()(
                 }) );
             },
 
+            // A selection saved before the existing columns were recorded gets them
+            // once, so a default column added in a later version is still shown.
+            rememberKnownColumns: ( configKey: string, availableColumns: string[]) => {
+                const state = get();
+                if ( ! state.columns[configKey] || state.knownColumns[configKey]) {
+                    return;
+                }
+
+                set({
+                    knownColumns: {
+                        ...state.knownColumns,
+                        [configKey]: availableColumns
+                    }
+                });
+            },
+
             getSortConfig: ( configKey: string, defaultSort?: SortConfig ) => {
                 return get().sortConfigs[configKey] || defaultSort;
             },
@@ -141,6 +159,8 @@ export const useDataTableStore = create<DataTableState>()(
         }),
         {
             name: 'burst-datatable-storage',
+            version: DATATABLE_STORAGE_VERSION,
+            migrate: ( persistedState, version ) => migrateDataTableStorage( persistedState, version ) as unknown as DataTableState,
             partialize: ( state ) => ({
                 selectedConfigs: state.selectedConfigs,
                 columns: state.columns,

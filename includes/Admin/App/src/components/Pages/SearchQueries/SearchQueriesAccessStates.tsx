@@ -39,7 +39,7 @@ export const SearchQueriesPropertyState = ({
 		__( 'Checking your Google Search Console properties…', 'burst-statistics' );
 
 	return (
-		<Block className={ className }>
+		<Block feedbackId="search_queries" className={ className }>
 			<BlockHeading title={ __( 'Search queries', 'burst-statistics' ) } />
 			<BlockContent className="flex min-h-64 items-center justify-center">
 				<p className="m-0 text-center text-sm text-text-gray-light">

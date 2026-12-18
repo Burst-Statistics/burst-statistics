@@ -16,6 +16,22 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+export const WithBadgeAndColours: Story = {
+	args: {
+		tabGroup: 'storybook-tabs-badge',
+		tabConfig: [
+			{ id: 'activity', title: 'Activity', activeStyle: 'blue' },
+			{ id: 'opportunities', title: 'Opportunities', activeStyle: 'orange', badge: 5 },
+			{ id: 'live-visitors', title: 'Live visitors', activeStyle: 'green' }
+		]
+	},
+	render: ( args ) => (
+		<div className="max-w-md">
+			<TabsList {...args} />
+		</div>
+	)
+};
+
 export const Default: Story = {
 	render: ( args ) => (
 		<div className="flex max-w-md flex-col gap-4">

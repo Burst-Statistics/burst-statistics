@@ -134,7 +134,7 @@ export function SalesChartBlock(): JSX.Element {
 		0 < ( forecastData?.rows.length ?? 0 );
 
 	return (
-		<Block className={ `row-span-1 @lg:col-span-12 ${ canViewForecast ? '@xl:col-span-9' : '@xl:col-span-12' } group/root` }>
+		<Block feedbackId="sales_chart" className={ `row-span-1 @lg:col-span-12 ${ canViewForecast ? '@xl:col-span-9' : '@xl:col-span-12' } group/root` }>
 			<BlockHeading
 				title={
 					<MetricInfo metricKey="sales_forecast_chart" side="bottom">

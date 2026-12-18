@@ -12,7 +12,7 @@ class Statistics extends Statistics_Data {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.7';
+	public const BUILD = '3.7.8';
 
 	/**
 	 * Register hooks and bootstrap metric/join registries for the free tier.
@@ -32,6 +32,7 @@ class Statistics extends Statistics_Data {
 		add_action( 'burst_weekly', [ $this, 'prune_uid_dictionary' ] );
 
 		( new Visitor_Bitmaps() )->init();
+		( new Unclaimed_Page_Urls() )->init();
 	}
 
 	/**

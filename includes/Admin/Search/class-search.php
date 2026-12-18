@@ -21,7 +21,7 @@ class Search {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.7';
+	public const BUILD = '3.7.8';
 
 	/**
 	 * Times SmartMatch must have shown a suggestion before its click rate says anything about the match.

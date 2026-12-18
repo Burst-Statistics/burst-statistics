@@ -259,6 +259,23 @@ class Statistics_Query {
 	private Statistics_Sanitizer $sanitizer;
 
 	/**
+	 * The executor of the last fetch, read by failed().
+	 */
+	private ?Query_Executor $last_executor = null;
+
+	/**
+	 * Whether the last fetch returned no real result: a database error, a
+	 * timeout, or a bail because another process was running the same query.
+	 *
+	 * All return the same empty result as a period without data, so a caller
+	 * that stores the result for good (the year in review) checks this before
+	 * it saves a year of zeros.
+	 */
+	public function failed(): bool {
+		return null !== $this->last_executor && ( $this->last_executor->failed || $this->last_executor->deferred );
+	}
+
+	/**
 	 * Constructor to initialize the Statistics_Query object.
 	 *
 	 * @param string $id Query id used for deterministic fingerprinting.
@@ -2387,7 +2404,8 @@ class Statistics_Query {
 	 * @param int $timeout_ms Maximum execution time in milliseconds.
 	 */
 	private function build_executor( int $timeout_ms ): Query_Executor {
-		return Query_Executor::create()
+		$this->last_executor = Query_Executor::create();
+		return $this->last_executor
 			->fingerprint( $this->get_fingerprint_hash() )
 			->cache_ttl( $this->get_query_cache_ttl() )
 			->cache_group( 'burst_stats_query_results' )

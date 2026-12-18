@@ -10,7 +10,8 @@ interface TextAreaInputProps
  * Styled textarea input component
  */
 const TextAreaInput = forwardRef<HTMLTextAreaElement, TextAreaInputProps>(
-	({ className, rows = 4, ...props }, ref ) => {
+	({ className, rows = 4, recommended: _recommended, ...props }, ref ) => {
+		void _recommended;
 		return (
 			<textarea
 				ref={ref}

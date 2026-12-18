@@ -20,6 +20,7 @@ class Menu {
 	 *     title: string,
 	 *     icon?: string,
 	 *     default_hidden?: bool,
+	 *     feature?: string,
 	 *     menu_items?: array<int, array{
 	 *         id: string,
 	 *         group_id: string,
@@ -61,7 +62,24 @@ class Menu {
 
 		$menu_items = apply_filters( 'burst_menu', $menu_items );
 
-		return $this->remove_items_without_capability( $menu_items );
+		return $this->remove_items_without_capability( $this->remove_items_of_disabled_features( $menu_items ) );
+	}
+
+	/**
+	 * Remove the pages whose feature is turned off, such as Goals in essentials mode.
+	 *
+	 * A page names its feature in the `feature` key, a slug from
+	 * Helper::get_non_essential_features(). Its route then throws notFound,
+	 * because shouldLoadRoute() no longer finds it in the menu.
+	 *
+	 * @param array<int, mixed> $menu_items The filtered menu items.
+	 * @return array<int, mixed> The menu items without pages of disabled features.
+	 */
+	private function remove_items_of_disabled_features( array $menu_items ): array {
+		return array_filter(
+			$menu_items,
+			fn( $menu_item ): bool => ! is_array( $menu_item ) || empty( $menu_item['feature'] ) || $this->is_feature_enabled( (string) $menu_item['feature'] )
+		);
 	}
 
 	/**

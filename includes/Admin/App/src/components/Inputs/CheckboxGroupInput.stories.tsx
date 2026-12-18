@@ -29,3 +29,19 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 
 export const Disabled: Story = { args: { disabled: true } };
+
+export const WithDescriptions: Story = {
+	args: {
+		id: 'spam_blocking_presets',
+		label: 'Browser and bot blocking presets',
+		value: [ 'ancient_browsers' ],
+		options: {
+			ancient_browsers: 'Ancient browsers (pre-2022 and Internet Explorer)',
+			outdated_browsers: 'Outdated browsers (more than 2 years old)'
+		},
+		optionDescriptions: {
+			ancient_browsers: 'Blocks Internet Explorer plus Chrome, Edge and Firefox below version 100, Safari below 13 and Opera below 85.',
+			outdated_browsers: 'Blocks Chrome, Edge and Firefox below version 126, Safari below 18, Opera below 110 and Internet Explorer.'
+		}
+	}
+};

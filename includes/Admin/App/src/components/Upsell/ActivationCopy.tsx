@@ -1,7 +1,7 @@
 import React from 'react';
 import { __ } from '@wordpress/i18n';
 import ButtonInput from '@/components/Inputs/ButtonInput';
-import useSettingsData from '@/hooks/useSettingsData';
+import useFeatureActivationAction, { type FeatureActivationTarget } from '@/hooks/useFeatureActivationAction';
 
 interface ActivationCopyProps {
 
@@ -20,20 +20,7 @@ interface ActivationState {
 	cta: string;
 }
 
-interface ActivationConfig {
-
-	/**
-	 * Settings route the call-to-action button links to. Used when enabling
-	 * needs more than a toggle (e.g. a connect flow). Ignored when `field` is set.
-	 */
-	to?: string;
-
-	/**
-	 * Settings field the call-to-action button switches on in place, through
-	 * the regular fields/set endpoint. The gated block reads the same field,
-	 * so it loads its data as soon as the save lands.
-	 */
-	field?: string;
+interface ActivationConfig extends FeatureActivationTarget {
 
 	/** Copy shown when the feature toggle is still off. */
 	disabled: ActivationState;
@@ -99,28 +86,6 @@ const getActivationState = ( config: ActivationConfig, enabled: boolean ): Activ
 	( enabled && config.disconnected ) || config.disabled;
 
 /**
- * Builds the call-to-action button props: an in-place save of the settings
- * field when the config has one, otherwise a link to the settings route.
- *
- * @param {ActivationConfig} config     - The integration's activation config.
- * @param {Function}         enableField - Saves the given settings field as enabled.
- * @param {boolean}          isSaving    - Whether a settings save is in progress.
- * @return {Object} Props spread onto the ButtonInput.
- */
-const getButtonAction = (
-	config: ActivationConfig,
-	enableField: ( field: string ) => void,
-	isSaving: boolean
-) => {
-	const { field } = config;
-	if ( field ) {
-		return { onClick: () => enableField( field ), disabled: isSaving };
-	}
-
-	return { link: { to: config.to ?? '/settings' } };
-};
-
-/**
  * Activation call-to-action card: a short message and a button that either
  * switches the feature's settings field on in place (`field`), or routes to
  * the integration's settings tab where its toggle and connect flow live (`to`).
@@ -134,7 +99,7 @@ const ActivationCopy: React.FC<ActivationCopyProps> = ({
 	type,
 	enabled = false
 }) => {
-	const { saveSettings, isSavingSettings } = useSettingsData();
+	const getButtonAction = useFeatureActivationAction();
 	const config = activationConfigs[ type ];
 	if ( ! config ) {
 		return null;
@@ -149,11 +114,7 @@ const ActivationCopy: React.FC<ActivationCopyProps> = ({
 	}
 
 	const copy = getActivationState( config, enabled );
-	const buttonAction = getButtonAction(
-		config,
-		( field ) => void saveSettings({ [ field ]: true }),
-		isSavingSettings
-	);
+	const buttonAction = getButtonAction( config );
 
 	return (
 		<div className="mx-auto flex max-w-[240px] flex-col items-stretch gap-3 text-center">

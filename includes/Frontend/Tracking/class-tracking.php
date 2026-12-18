@@ -162,7 +162,7 @@ class Tracking {
 
 		$has_http_ua = isset( $_SERVER['HTTP_USER_AGENT'] );
 		$header_ua   = $has_http_ua ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
-		$payload_ua  = isset( $data['user_agent'] ) ? (string) $data['user_agent'] : '';
+		$payload_ua  = ( isset( $data['user_agent'] ) && is_string( $data['user_agent'] ) ) ? $data['user_agent'] : '';
 
 		if ( ! $is_test_hit ) {
 			// If an HTTP User-Agent header was explicitly sent but is empty, reject.
@@ -197,7 +197,12 @@ class Tracking {
 
 		$sanitized_data = $this->prepare_tracking_data( $data, $resolve_lookup_ids, $destructured_url );
 
-		if ( $this->blocked_by_custom_block_rules( $sanitized_data ) ) {
+		if ( ! $is_test_hit && $this->blocked_by_spam_presets( $sanitized_data, $payload_ua ) ) {
+			self::error_log( 'Spam blocking preset prevented tracking.' );
+			return 'blocked by spam preset';
+		}
+
+		if ( $this->blocked_by_custom_block_rules( $sanitized_data, $payload_ua ) ) {
 			self::error_log( 'Custom block rule prevented tracking.' );
 			return 'blocked by custom rule';
 		}
@@ -1476,65 +1481,69 @@ class Tracking {
 	}
 
 	/**
+	 * Check whether the hit matches any enabled spam blocking presets.
+	 *
+	 * @param array<string, mixed> $sanitized_data  The sanitized tracking data.
+	 * @param string               $raw_user_agent  Raw payload user-agent string (empty for update beacons).
+	 */
+	private function blocked_by_spam_presets( array $sanitized_data, string $raw_user_agent ): bool {
+		$presets = Spam_Block_Presets::normalize_selected_presets( $this->get_option( 'spam_blocking_presets', [] ) );
+		if ( empty( $presets ) ) {
+			return false;
+		}
+
+		return Spam_Block_Presets::matches_any_preset(
+			$presets,
+			(string) ( $sanitized_data['browser'] ?? '' ),
+			(string) ( $sanitized_data['browser_version'] ?? '' ),
+			$raw_user_agent
+		);
+	}
+
+	/**
 	 * Apply custom block rules to the sanitized data. Rules can be simple strings or regex patterns. Examples of regex patterns:
 	 * /text-in-url[0-9]+/i
 	 * /^https:\/\/domain\./
 	 * /facebook(bot|crawler)/i
 	 *
-	 * @param array $sanitized_data The sanitized tracking data.
+	 * @param array  $sanitized_data     The sanitized tracking data.
+	 * @param string $payload_user_agent Optional raw payload user agent string.
 	 * @return bool If the request should be blocked.
 	 */
-	private function blocked_by_custom_block_rules( array $sanitized_data ): bool {
+	private function blocked_by_custom_block_rules( array $sanitized_data, string $payload_user_agent = '' ): bool {
 		$block_rules = (string) $this->get_option( 'custom_block_rules' );
-		if ( empty( $block_rules ) ) {
+		if ( '' === $block_rules ) {
 			return false;
 		}
 
-		$page_url   = $sanitized_data['host'] . $this->create_path( $sanitized_data );
-		$user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
-		$referrer   = $sanitized_data['referrer'];
+		$page_url    = $sanitized_data['host'] . $this->create_path( $sanitized_data );
+		$header_ua   = isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
+		$payload_ua  = sanitize_text_field( $payload_user_agent );
+		$referrer    = (string) $sanitized_data['referrer'];
+		$user_agents = [];
 
-		// Explode by new line, trim each line and filter out empty lines.
-		$block_rules_array = array_filter(
-			array_map( 'trim', explode( "\n", $block_rules ) ),
-			fn( $rule ) => $rule !== ''
-		);
-		foreach ( $block_rules_array as $rule ) {
-			// Check if rule looks like regex (starts and ends with / and has valid delimiters).
-			$is_regex = preg_match( '/^\/.*\/[imsxu]*$/', $rule );
-
-			if ( $is_regex ) {
-				$fields_to_check = [
-					$page_url,
-					$referrer,
-					$user_agent,
-				];
-
-				foreach ( $fields_to_check as $field ) {
-                    // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Intentionally suppressing errors for user-provided regex patterns.
-					$match_result = @preg_match( $rule, $field );
-
-					// Check for regex errors (returns false on invalid pattern).
-					if ( $match_result === false ) {
-						self::error_log( sprintf( 'Invalid regex pattern in custom block rules: %s', $rule ) );
-						// Skip to next rule.
-						break;
-					}
-
-					// Check for match.
-					if ( $match_result === 1 ) {
-						return true;
-					}
-				}
-			} elseif ( stripos( $page_url, $rule ) !== false ||
-				stripos( $referrer, $rule ) !== false ||
-				stripos( $user_agent, $rule ) !== false
-			) {
-				return true;
-			}
+		if ( isset( $_SERVER['HTTP_USER_AGENT'] ) ) {
+			$user_agents[] = $header_ua;
+		}
+		if ( '' !== $payload_ua ) {
+			$user_agents[] = $payload_ua;
+		}
+		if ( empty( $user_agents ) ) {
+			$user_agents[] = '';
 		}
 
-		return false;
+		return Spam_Block_Presets::matches_custom_block_rules(
+			$block_rules,
+			$page_url,
+			$referrer,
+			$user_agents,
+			static function ( string $invalid_rule ): void {
+				self::error_log( sprintf( 'Invalid regex pattern in custom block rules: %s', $invalid_rule ) );
+			},
+			false,
+			(string) ( $sanitized_data['browser'] ?? '' ),
+			(string) ( $sanitized_data['browser_version'] ?? '' )
+		);
 	}
 
 	/**
@@ -1687,14 +1696,6 @@ class Tracking {
 			$allowed[] = $this->normalize_host( $wp_site_host );
 		}
 
-		if ( defined( 'BURST_HEADLESS_DOMAIN' ) ) {
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
-			$headless_host = parse_url( BURST_HEADLESS_DOMAIN, PHP_URL_HOST ) ?: BURST_HEADLESS_DOMAIN;
-			if ( is_string( $headless_host ) && '' !== trim( $headless_host ) ) {
-				$allowed[] = $this->normalize_host( $headless_host );
-			}
-		}
-
 		if ( defined( 'BURST_ALLOWED_ORIGINS' ) ) {
 			$origins = explode( ',', BURST_ALLOWED_ORIGINS );
 			foreach ( $origins as $origin ) {
@@ -1804,7 +1805,7 @@ class Tracking {
 	 */
 	public function prepare_tracking_data( array $data, bool $resolve_lookup_ids = true, ?array $destructured_url = null ): array {
 		$parser          = new UserAgentParser();
-		$user_agent_data = isset( $data['user_agent'] ) ? $parser->get_user_agent_data( $data['user_agent'] ) : [
+		$user_agent_data = ( isset( $data['user_agent'] ) && is_string( $data['user_agent'] ) ) ? $parser->get_user_agent_data( $data['user_agent'] ) : [
 			'browser'         => '',
 			'browser_version' => '',
 			'platform'        => '',
@@ -2825,7 +2826,7 @@ class Tracking {
 	 * Create goal statistic in {prefix}_burst_goal_statistics.
 	 *
 	 * Every writer of goal conversions ends here (the tracker, the hook goals
-	 * tracker, Pro's custom event goals and the headless hook route), so the
+	 * tracker and Pro's custom event goals), so the
 	 * essentials mode check lives here instead of at each caller.
 	 *
 	 * @param int        $statistic_id The statistic the goals were completed on.

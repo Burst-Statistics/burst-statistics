@@ -42,7 +42,7 @@ const CompareBlock = ( props ) => {
 	);
 
 	return (
-		<Block className="row-span-1 @lg:col-span-6 @xl:col-span-3">
+		<Block feedbackId="compare" className="row-span-1 @lg:col-span-6 @xl:col-span-3">
 			<BlockHeading title={ title } isReport={ isReport } reportBlockIndex={ index } isLoading={ isLoading } />
 			<BlockContent>
 			{/* fallow-ignore-next-line complexity */}

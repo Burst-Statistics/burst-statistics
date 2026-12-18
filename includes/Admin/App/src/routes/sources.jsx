@@ -15,6 +15,8 @@ import useLicenseData from '@/hooks/useLicenseData';
 import useShareableLinkStore from '@/store/useShareableLinkStore';
 import { shouldLoadRoute } from '@/utils/helper';
 import SearchConsoleBlock from '@/components/Statistics/SearchConsoleBlock';
+import TurnedOffFeaturesRow from '@/components/Common/TurnedOffFeaturesRow';
+import { useTurnedOffFeatures } from '@/hooks/useTurnedOffFeatures';
 
 const AICrawlersBlock = lazy( () => import( '@/components/Sources/AICrawlersBlock' ) );
 const AICrawlersUpsellBlock = lazy( () => import( '@/components/Sources/AICrawlersUpsellBlock' ) );
@@ -71,6 +73,7 @@ function Sources() {
 	const { isPro, isLicenseValidFor } = useLicenseData();
 	const { isShareableLinkViewer } = useShareableLinkStore();
 	const sourcesUnlocked = isLicenseValidFor( 'sources' );
+	const turnedOff = useTurnedOffFeatures([ 'search_console' ]);
 	const search = useSearch({ strict: false });
 	const navigate = useNavigate();
 	const campaignsRef = useRef( null );
@@ -170,15 +173,19 @@ function Sources() {
 				</div>
 			</ErrorBoundary>
 
-			<ErrorBoundary>
-				<SearchConsoleBlock />
-			</ErrorBoundary>
+			{ ! turnedOff.includes( 'search_console' ) && (
+				<ErrorBoundary>
+					<SearchConsoleBlock />
+				</ErrorBoundary>
+			) }
 
 			<ErrorBoundary>
 				<Suspense fallback={ null }>
 					{ sourcesUnlocked ? <AICrawlersBlock /> : <AICrawlersUpsellBlock /> }
 				</Suspense>
 			</ErrorBoundary>
+
+			<TurnedOffFeaturesRow features={ turnedOff } />
 		</>
 	);
 }

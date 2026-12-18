@@ -59,7 +59,7 @@ export const Overview = () => {
 						{__( 'Scheduled:', 'burst-statistics' )}
 					</div>
 
-						<div className="text-text-black font-medium">{getScheduleLabel( scheduled, frequency, dayOfWeek, weekOfMonth, sendTime )}</div>
+						<div className="text-text-black font-medium">{getScheduleLabel( scheduled, frequency, dayOfWeek, weekOfMonth, sendTime, format )}</div>
 					</>
 				)
 			}
@@ -100,7 +100,9 @@ export const Overview = () => {
 
 			<div className="text-text-black font-medium">
 				{
-					0 < content.length ? (
+					'year_in_review' === format ? (
+						<span className="text-md">{__( 'The year in review, without sales figures', 'burst-statistics' )}</span>
+					) : 0 < content.length ? (
 						<ul className="list-disc list-inside">
 							{
 								content.map( ( block, index ) => (

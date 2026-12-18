@@ -432,7 +432,7 @@ const SourcesChartBlock = ( props ) => {
 	);
 
 	return (
-		<Block className="row-span-2 @lg:col-span-12 @xl:col-span-9 group/root">
+		<Block feedbackId="sources_chart" className="row-span-2 @lg:col-span-12 @xl:col-span-9 group/root">
 			<BlockHeading
 				title={ __( 'Sources over time', 'burst-statistics' ) }
 				isReport={ isReport }

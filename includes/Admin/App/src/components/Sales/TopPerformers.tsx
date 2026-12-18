@@ -116,7 +116,7 @@ const TopPerformers = ( props:BlockComponentProps ): JSX.Element => {
 	};
 
 	return (
-		<Block className="row-span-2 @lg:col-span-6 @xl:col-span-3 block-top-performers">
+		<Block feedbackId="top_performers" className="row-span-2 @lg:col-span-6 @xl:col-span-3 block-top-performers">
 			<BlockHeading {...blockHeadingProps} />
 
 			<BlockContent>

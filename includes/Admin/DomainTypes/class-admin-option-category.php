@@ -20,6 +20,7 @@ final class Admin_Option_Category {
 	public const TASKS          = 'tasks';
 	public const LANGUAGES      = 'languages';
 	public const QUICK_WINS     = 'quick_wins';
+	public const OPPORTUNITIES  = 'opportunities';
 	public const ANOMALY        = 'anomaly';
 	public const AI_CRAWLER     = 'ai_crawler';
 	// Cached literal hook names scanned from active plugins and the active theme (admin-only).
@@ -27,6 +28,9 @@ final class Admin_Option_Category {
 	// Orders waiting for their visit to leave the high-traffic buffer: one key
 	// per order, written at checkout, so it stays out of CORE.
 	public const PENDING_ORDERS = 'pending_orders';
+	// The year in review: a finished year of highlights plus the sections of the year
+	// being built. Large (a daily series of a whole year), so it stays out of CORE.
+	public const YEAR_IN_REVIEW = 'year_in_review';
 
 	/** All categories. */
 	public const ALL = [
@@ -37,10 +41,12 @@ final class Admin_Option_Category {
 		self::TASKS,
 		self::LANGUAGES,
 		self::QUICK_WINS,
+		self::OPPORTUNITIES,
 		self::ANOMALY,
 		self::AI_CRAWLER,
 		self::SCANNED_HOOKS,
 		self::PENDING_ORDERS,
+		self::YEAR_IN_REVIEW,
 	];
 
 	/**

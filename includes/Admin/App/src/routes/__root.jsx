@@ -11,6 +11,8 @@ import { PendingSkeleton } from '@/components/Common/PendingSkeleton';
 import { BurstToastContainer } from '@/components/Common/Toast/ToastContainer';
 import useShareableLinkStore from '@/store/useShareableLinkStore';
 import { useTourStore } from '@/store/useTourStore';
+import YearInReviewButton from '@/components/YearInReview/YearInReviewButton';
+import FeedbackHost from '@/components/Feedback/FeedbackHost';
 
 // Path of the last navigation, to tell opening the filter pages apart from
 // moving between them.
@@ -67,11 +69,15 @@ const RootComponent = () => {
 				</div>
 			) }
 
+			<YearInReviewButton />
+
 			{( tourActive || isResumeModalOpen ) && (
 				<Suspense fallback={null}>
 					<TourGuide />
 				</Suspense>
 			)}
+
+			<FeedbackHost />
 
 			{'development' === process.env.NODE_ENV && (
 				<Suspense>

@@ -6,19 +6,23 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-use Burst\Admin\Abilities_Api\Abilities_Api;
+use Burst\Admin\AI\Ai_Client;
 use Burst\Admin\Admin_Options;
 use Burst\Admin\Database\Query;
 use Burst\Admin\Database\Query_Executor;
 use Burst\Admin\DomainTypes\Admin_Option_Category;
 use Burst\Admin\Notifications\Alert_Preferences;
+use Burst\Admin\Opportunities\Opportunities;
 use Burst\Admin\Reports\Report;
 use Burst\Admin\Search_Console\State_Store;
 use Burst\Admin\Search_Console\Token_Store;
 use Burst\Admin\Statistics\Green_Hosting;
 use Burst\Admin\Traffic_Peak;
 use Burst\Admin\Uptime\Uptime;
+use Burst\Admin\Year_In_Review\Year_In_Review;
+use Burst\Admin\Year_In_Review\Year_In_Review_Builder;
 use Burst\Frontend\Tracking\High_Traffic_Buffer;
+use Burst\Frontend\Tracking\Spam_Block_Presets;
 use Burst\Traits\Database_Helper;
 use Burst\Traits\Helper;
 
@@ -87,14 +91,15 @@ class Features_Data extends Data_Collector {
 			$this->get_data_management_usage(),
 			$this->get_anomaly_counts(),
 			$this->get_health_state(),
-			$this->get_dashboard_usage()
+			$this->get_dashboard_usage(),
+			$this->get_year_in_review_usage()
 		);
 	}
 
 	/**
 	 * Feature switches that are not part of the settings section.
 	 *
-	 * @return array<string, bool>
+	 * @return array<string, bool|string[]>
 	 */
 	private function get_feature_toggles(): array {
 		return [
@@ -106,6 +111,8 @@ class Features_Data extends Data_Collector {
 			'track_external_links'         => $this->get_option_bool( 'track_external_links' ),
 			'enable_shortcodes'            => $this->get_option_bool( 'enable_shortcodes' ),
 			'uses_custom_block_rules'      => $this->is_filled( $this->get_option( 'custom_block_rules', '' ) ),
+			'spam_blocking_presets'        => Spam_Block_Presets::normalize_selected_presets( $this->get_option( 'spam_blocking_presets', [] ) ),
+			'spam_browser_spike_detected'  => '' !== (string) ( Admin_Options::get( Admin_Option_Category::CORE, 'spam_browser_spike', [] )['browser'] ?? '' ),
 			// The same condition the tracking uses: the setting only counts while Burst is network active.
 			'track_network_wide'           => is_multisite() && (bool) get_site_option( 'burst_track_network_wide' ) && self::is_networkwide_active(),
 			'green_hosting_checked'        => Green_Hosting::has_been_checked(),
@@ -156,10 +163,12 @@ class Features_Data extends Data_Collector {
 	 */
 	private function get_search_console_usage(): array {
 		$state           = new State_Store();
+		$token_store     = new Token_Store();
 		$property_status = $state->property_status();
 
 		return [
-			'search_console_status'          => ( new Token_Store() )->status(),
+			'search_console_status'          => $token_store->status(),
+			'search_console_connect_method'  => $token_store->connect_method(),
 			'search_console_property_status' => $property_status,
 			// Null while no property is matched, or when the match predates the stored scope.
 			// A property that became unavailable stays stored, so the status decides.
@@ -279,7 +288,7 @@ class Features_Data extends Data_Collector {
 	 * @return array<string, bool|int>
 	 */
 	private function get_content_ideas_usage(): array {
-		$availability = Abilities_Api::get_ai_client_availability();
+		$availability = Ai_Client::get_availability();
 		$defaults     = [
 			'content_ideas_generated'       => false,
 			'content_draft_requested'       => false,
@@ -406,15 +415,32 @@ class Features_Data extends Data_Collector {
 	}
 
 	/**
-	 * How often dashboard tasks and quick wins were put aside.
+	 * How often dashboard tasks and quick wins were put aside, plus AI opportunities usage.
 	 *
-	 * @return array<string, int>
+	 * @return array<string, bool|int>
 	 */
 	private function get_dashboard_usage(): array {
 		return [
 			'tasks_permanently_dismissed' => $this->count_admin_option_list( Admin_Option_Category::TASKS, 'permanently_dismissed' ),
 			'quick_wins_dismissed'        => $this->count_admin_option_list( Admin_Option_Category::QUICK_WINS, 'dismissed' ),
 			'quick_wins_snoozed'          => $this->count_admin_option_list( Admin_Option_Category::QUICK_WINS, 'snoozed' ),
+			'ai_opportunities_connected'  => Opportunities::is_ai_opted_in() && Opportunities::is_ai_connected(),
+			'ai_opportunities_generated'  => Opportunities::count_generated_in_period( $this->capture_data_from, $this->capture_data_to ),
+		];
+	}
+
+	/**
+	 * Whether last year's story was counted, had enough data, and was opened.
+	 *
+	 * @return array<string, bool>
+	 */
+	private function get_year_in_review_usage(): array {
+		$year   = Year_In_Review::story_year();
+		$status = Year_In_Review_Builder::get_status();
+		$ready  = $year === $status['year'] && $status['eligible'];
+		return [
+			'year_in_review_ready'  => $ready,
+			'year_in_review_viewed' => $ready && Year_In_Review::get_viewed_year() === $year,
 		];
 	}
 

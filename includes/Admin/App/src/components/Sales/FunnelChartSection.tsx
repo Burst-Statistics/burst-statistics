@@ -90,7 +90,7 @@ const FunnelChartSection: React.FC<BlockComponentProps> = ( props ) => {
 	};
 
 	return (
-		<Block className="row-span-2 @xl:col-span-6 z-1 group/root">
+		<Block feedbackId="sales_funnel" className="row-span-2 @xl:col-span-6 z-1 group/root">
 			<BlockHeading {...blockHeadingProps} />
 
 			<BlockContent {...blockContentProps}>
