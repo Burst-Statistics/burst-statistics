@@ -98,7 +98,7 @@ export const PageRevisionsBlock: React.FC<PageRevisionsBlockProps> = ({
 		null === selectedRevisionId ? defaultSelected : selectedRevisionId;
 
 	return (
-		<Block className="row-span-1 @lg:col-span-12 @xl:col-span-6 group/root">
+		<Block feedbackId="page_revisions" className="row-span-1 @lg:col-span-12 @xl:col-span-6 group/root">
 			<BlockHeading
 				title={__( 'Revision impact', 'burst-statistics' )}
 				className="border-b border-gray-200"

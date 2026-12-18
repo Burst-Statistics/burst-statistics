@@ -9,6 +9,7 @@ import DisconnectSearchConsoleModal from '@/components/Fields/DisconnectSearchCo
 import Icon from '@/utils/Icon';
 import { formatUnixToDateTime } from '@/utils/formatting';
 import { getSearchConsolePropertyMessage, getSearchConsoleReconnectMessage, SEARCH_CONSOLE_GUIDE_URL } from '@/utils/searchConsoleMessages';
+import ServiceAccountPanel from '@/components/Fields/ServiceAccountPanel';
 
 /**
  * Settings field that connects / disconnects Google Search Console.
@@ -23,7 +24,26 @@ import { getSearchConsolePropertyMessage, getSearchConsoleReconnectMessage, SEAR
 
 // fallow-ignore-next-line complexity -- Manages OAuth connect/disconnect UI states with status-conditional rendering; branching is inherent to multi-step authorization flow.
 const GoogleSearchConsoleField = () => {
-	const { status, reconnectReason, property, propertyStatus, siteUrl, retryAt, isFetching, isConnecting, isDisconnecting, error, connect, cancelConnect, disconnect } = useGSCData();
+	const {
+		status,
+		reconnectReason,
+		connectMethod,
+		property,
+		propertyStatus,
+		siteUrl,
+		retryAt,
+		isFetching,
+		isConnecting,
+		isSavingServiceAccount,
+		isDisconnecting,
+		error,
+		serviceAccountError,
+		connect,
+		connectServiceAccount,
+		clearServiceAccountError,
+		cancelConnect,
+		disconnect
+	} = useGSCData();
 	const [ connectOpen, setConnectOpen ] = useState( false );
 	const [ disconnectOpen, setDisconnectOpen ] = useState( false );
 
@@ -51,6 +71,7 @@ const GoogleSearchConsoleField = () => {
 
 	const closeConnect = () => {
 		cancelConnect();
+		clearServiceAccountError();
 		setConnectOpen( false );
 	};
 
@@ -147,6 +168,13 @@ const GoogleSearchConsoleField = () => {
 						{ error && ! isConnecting && (
 							<p className="text-sm text-red">{ error }</p>
 						) }
+						<ServiceAccountPanel
+							disabled={ isConnecting }
+							isSaving={ isSavingServiceAccount }
+							error={ serviceAccountError }
+							onClearError={ clearServiceAccountError }
+							onSubmit={ connectServiceAccount }
+						/>
 					</div>
 				}
 				isOpen={ connectOpen }
@@ -156,7 +184,7 @@ const GoogleSearchConsoleField = () => {
 						<ButtonInput btnVariant="tertiary" onClick={ closeConnect }>
 							{ __( 'Cancel', 'burst-statistics' ) }
 						</ButtonInput>
-						<ButtonInput btnVariant="primary" onClick={ connect } disabled={ isConnecting }>
+						<ButtonInput btnVariant="primary" onClick={ connect } disabled={ isConnecting || isSavingServiceAccount }>
 							<span className="inline-flex items-center gap-2">
 								{ __( 'Connect with Google', 'burst-statistics' ) }
 							</span>
@@ -166,6 +194,7 @@ const GoogleSearchConsoleField = () => {
 			/>
 
 			<DisconnectSearchConsoleModal
+				isServiceAccount={ 'service_account' === connectMethod }
 				isOpen={ disconnectOpen }
 				isDisconnecting={ isDisconnecting }
 				onClose={ () => setDisconnectOpen( false ) }

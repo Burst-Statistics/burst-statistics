@@ -41,7 +41,7 @@ const ReadingEngagementBlock = memo( ({ className = '' }: ReadingEngagementBlock
 	});
 
 	return (
-		<Block className={className} data-tour="engagement-block">
+		<Block feedbackId="reading_engagement" className={className} data-tour="engagement-block">
 			<BlockHeading
 				className="border-b border-gray-200"
 				isLoading={isLoading}

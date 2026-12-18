@@ -437,7 +437,7 @@ trait Admin_Helper {
 
 				// URLs and endpoints.
 				'rest_url'                             => get_rest_url(),
-				'site_url'                             => defined( 'BURST_HEADLESS_DOMAIN' ) ? esc_url_raw( BURST_HEADLESS_DOMAIN ) : get_site_url(),
+				'site_url'                             => get_site_url(),
 				'home_url'                             => home_url(),
 				'smartmatch_active'                    => \Burst\Admin\Search\Search::is_smartmatch_active(),
 				'admin_ajax_url'                       => add_query_arg( [ 'action' => 'burst_rest_api_fallback' ], admin_url( 'admin-ajax.php' ) ),

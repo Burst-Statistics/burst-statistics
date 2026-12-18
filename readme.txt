@@ -6,7 +6,7 @@ Requires at least: 6.6
 License: GPL2
 Requires PHP: 8.0
 Tested up to: 7.2
-Stable tag: 3.7.7
+Stable tag: 3.7.8
 
 Simple, lightweight WordPress analytics with privacy-friendly visitor tracking. Cookieless and GDPR-ready. Setup in seconds, no cookie banner needed.
  
@@ -301,6 +301,23 @@ Yes. Both the free and premium plugins can be managed with Composer. Read the [C
 We value your feedback. You can [submit a support request on the WordPress forums](https://wordpress.org/support/plugin/burst-statistics/), and we will respond promptly.
 
 == Change log ==
+= 3.7.8 =
+* December 18th 2026
+* New: Year in review, an animated story of your site's past year, ready in January: visitors, time spent, the busiest day, the top pages and more. Download it as an image, or share it with a link.
+* New: the Overview has an Opportunities tab with suggestions to improve your site. Switch on weekly AI suggestions in Settings > Integrations, with an AI provider connected to WordPress.
+* New: send feedback to the Burst team about any dashboard block, with the message icon next to its title.
+* New: presets to block browsers and bots that send spam, under Settings > Advanced. Burst tells you when visits from one browser suddenly spike.
+* New: connect Search Console with a Google service account key, when signing in with Google is not an option.
+* Security: every folder Burst creates in the uploads folder gets an index.php, so a server that lists folders no longer shows the hidden folder names of the buffer log and exports, props Lydicius.
+* Improvement: blocks of features you turned off no longer take space on the dashboard. They are listed at the bottom, each with a button to turn it back on.
+* Improvement: in Essentials mode the Goals page is hidden, and when goals are off, live visitors get their own block.
+* Improvement: the live visitors list shortens long page paths.
+* Improvement: the Referrers table starts with the source column.
+* Improvement: the page views in the posts list also count visits stored without a post id, such as visits to the posts page.
+* Fix: when WordPress cannot connect to the file system, such as FTP without credentials, Burst shows an error instead of a fatal error.
+* Fix: the tracking endpoint test no longer gets the server's own IP address banned by firewalls such as AIOS.
+* Fix: WP-CLI commands right after activating Burst no longer stop at the redirect to the settings page.
+
 = 3.7.7 =
 * December 8th 2026
 * New: create campaign links with UTM tags in Burst and copy them. The visits show up under Campaigns.

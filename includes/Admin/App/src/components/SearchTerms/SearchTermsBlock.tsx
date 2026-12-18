@@ -48,7 +48,7 @@ const SearchTermsBlock = memo( ({ className = '' }: SearchTermsBlockProps ) => {
 	});
 
 	return (
-		<Block className={className}>
+		<Block feedbackId="search_terms" className={className}>
 			<BlockHeading
 				className="border-b border-gray-200"
 				isLoading={isLoading}

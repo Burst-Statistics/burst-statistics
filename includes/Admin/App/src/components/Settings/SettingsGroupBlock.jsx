@@ -35,7 +35,7 @@ const SettingsGroupBlock = memo( ({ group, fields, control, isLastGroup, isShowi
 		}
 
     return (
-      <Block key={group.id} className={className} id={`burst-settings-group-${group.id}`}>
+      <Block feedbackId={`settings_${group.id}`} key={group.id} className={className} id={`burst-settings-group-${group.id}`}>
         {group.pro && ! isLicenseValid  && (
           <Overlay className='backdrop-blur-sm'>
             <div className='flex flex-col gap-4'>

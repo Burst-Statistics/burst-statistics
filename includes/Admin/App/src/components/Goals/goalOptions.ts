@@ -44,7 +44,7 @@ const GOAL_TYPES: Record<string, RadioOption> = {
 };
 
 /**
- * The goal types a new goal can use. Types not supported by the server (e.g. hook goals on headless sites) are not offered.
+ * The goal types a new goal can use. Types the server does not offer (e.g. removed through the burst_goal_fields filter) are not offered.
  *
  * @return {Record<string, RadioOption>} The selectable goal types, keyed by type.
  */

@@ -85,7 +85,7 @@ const OutgoingLinksBlock = memo( ({ className = '', customFilters }: OutgoingLin
 	}
 
 	return (
-		<Block className={ className } data-tour="outgoing-links-block">
+		<Block feedbackId="outgoing_links" className={ className } data-tour="outgoing-links-block">
 			<BlockHeading
 				className="border-b border-gray-200"
 				isLoading={ isLoading }

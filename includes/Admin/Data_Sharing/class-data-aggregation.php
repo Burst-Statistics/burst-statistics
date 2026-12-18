@@ -41,7 +41,7 @@ class Data_Aggregation {
 		$this->capture_data_from = $capture_data_from;
 		$this->capture_data_to   = $capture_data_to;
 		$this->is_test           = $is_test;
-		$this->site_hash         = $this->generate_site_hash();
+		$this->site_hash         = self::generate_site_hash();
 
 		$this->register_collectors();
 	}
@@ -172,9 +172,12 @@ class Data_Aggregation {
 	}
 
 	/**
-	 * Generate a unique hash for this site
+	 * The anonymous id of this site: the endpoint stores telemetry and
+	 * feedback under it. A salted hash, so the site URL can't be read from it.
+	 *
+	 * @return string The SHA-256 hash of the site URL and AUTH_KEY.
 	 */
-	private function generate_site_hash(): string {
+	public static function generate_site_hash(): string {
 		$site_url = get_site_url();
 		$salt     = defined( 'AUTH_KEY' ) ? AUTH_KEY : 'burst_default_salt';
 

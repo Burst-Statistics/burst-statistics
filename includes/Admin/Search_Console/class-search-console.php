@@ -32,6 +32,11 @@ class Search_Console {
 	private State_Store|null $state_store = null;
 
 	/**
+	 * Service account credential store instance.
+	 */
+	private Service_Account_Store|null $service_account_store = null;
+
+	/**
 	 * Transient holding the in-flight connect attempt: the CSRF nonce and the
 	 * PKCE verifier, bound to the user who started it. Existence acts as a
 	 * single-flight lock. TTL is 15 minutes (see start_connect()), matching the
@@ -68,6 +73,16 @@ class Search_Console {
 			$this->state_store = new State_Store();
 		}
 		return $this->state_store;
+	}
+
+	/**
+	 * Lazily instantiate the Search Console service account store.
+	 */
+	private function service_account_store(): Service_Account_Store {
+		if ( null === $this->service_account_store ) {
+			$this->service_account_store = new Service_Account_Store();
+		}
+		return $this->service_account_store;
 	}
 
 	/**
@@ -165,10 +180,11 @@ class Search_Console {
 		}
 
 		return match ( $action ) {
-			'gsc_connect'    => $this->start_connect(),
-			'gsc_cancel'     => $this->cancel_connect(),
-			'gsc_disconnect' => $this->handle_disconnect( $action_data ),
-			default          => $output,
+			'gsc_connect'                 => $this->start_connect(),
+			'gsc_connect_service_account' => $this->connect_service_account( $action_data ),
+			'gsc_cancel'                  => $this->cancel_connect(),
+			'gsc_disconnect'              => $this->handle_disconnect( $action_data ),
+			default                       => $output,
 		};
 	}
 
@@ -342,6 +358,49 @@ class Search_Console {
 	}
 
 	/**
+	 * Validate, verify, and store a Google service account JSON key.
+	 *
+	 * @param array $data Action payload containing `credentials_json`.
+	 * @return array{status?:string,error?:string,message?:string}
+	 */
+	private function connect_service_account( array $data ): array {
+		if ( ! $this->user_can_manage() ) {
+			return [
+				'error'   => 'forbidden',
+				'message' => __( 'You do not have permission to connect Google Search Console.', 'burst-statistics' ),
+			];
+		}
+
+		$raw_json = isset( $data['credentials_json'] ) && is_string( $data['credentials_json'] )
+			? $data['credentials_json']
+			: '';
+
+		$result = $this->service_account_store()->save_and_connect( $raw_json );
+		if ( empty( $result['ok'] ) ) {
+			$error = isset( $result['error'] ) ? sanitize_key( (string) $result['error'] ) : 'invalid_credentials';
+			$this->log( 'sa.connect', 'error', 'Service account connection failed.', [ 'error' => $error ] );
+			return [
+				'error'   => $error,
+				'message' => isset( $result['message'] )
+					? (string) $result['message']
+					: __( 'Could not connect using the service account key.', 'burst-statistics' ),
+			];
+		}
+
+		// Ensure only one credential source is stored and clear any pending OAuth lock.
+		// The old OAuth grant is not revoked at Google: a grant covers every site on
+		// the same Google account, so revoking stays a choice made on disconnect.
+		$this->token_store()->delete_oauth_only();
+		delete_transient( self::TRANSIENT );
+		delete_transient( self::FAIL_TRANSIENT );
+
+		do_action( 'burst_gsc_connected' );
+		$this->log( 'sa.connect', 'success', 'Google Search Console connected with a service account.' );
+
+		return [ 'status' => 'connected' ];
+	}
+
+	/**
 	 * Values of the `revoke` parameter that ask for a revoke, and that ask for none.
 	 * Anything else is refused: revoking ends the connection of every site on the
 	 * Google account, so it never follows from a value nobody chose.
@@ -386,7 +445,8 @@ class Search_Console {
 	}
 
 	/**
-	 * Delete the stored tokens locally, optionally revoking the Google OAuth grant.
+	 * Delete the stored credentials locally, optionally revoking the Google OAuth grant.
+	 * A service account connection only deletes the local credentials.
 	 *
 	 * Google issues grants per account and OAuth client, so revoking on one site
 	 * disconnects every site sharing the same Google account.
@@ -395,9 +455,11 @@ class Search_Console {
 	 * @return array{status:string,revoked?:bool,error?:string,message?:string}
 	 */
 	private function disconnect( bool $revoke = false ): array {
-		// Without a stored connection there is no grant to revoke (the site was
-		// disconnected in another tab), so the response must not claim a revoke.
-		$revoke = $revoke && 'disconnected' !== $this->token_store()->status();
+		// Only an OAuth connection has a grant to revoke. Without a stored
+		// connection (disconnected in another tab) or with a service account,
+		// the response must not claim a revoke.
+		$method = $this->token_store()->connect_method();
+		$revoke = $revoke && 'oauth' === $method;
 
 		if ( $revoke && ! $this->token_store()->revoke() ) {
 			$this->log( 'oauth.disconnect', 'error', 'Failed to revoke Google Search Console grant.' );
@@ -431,7 +493,7 @@ class Search_Console {
 		$this->state_store()->clear_property_checked();
 		do_action( 'burst_gsc_disconnected' );
 		$this->log(
-			'oauth.disconnect',
+			'service_account' === $method ? 'sa.disconnect' : 'oauth.disconnect',
 			'info',
 			$revoke
 				? 'Google Search Console connection was disconnected and the Google grant was revoked.'
@@ -496,7 +558,7 @@ class Search_Console {
 	 * Status payload for the connect poll: the connection state plus whether the
 	 * current user's in-flight attempt failed.
 	 *
-	 * @return array{status:string,connect_failed:bool,reconnect_reason?:string,property?:string,property_status?:string,site_url?:string,retry_at?:int}
+	 * @return array{status:string,connect_method:string,connect_failed:bool,reconnect_reason?:string,property?:string,property_status?:string,site_url?:string,retry_at?:int}
 	 */
 	private function status_payload(): array {
 		$failed    = get_transient( self::FAIL_TRANSIENT );
@@ -507,6 +569,7 @@ class Search_Console {
 		$status  = $this->token_store()->status();
 		$payload = [
 			'status'         => $status,
+			'connect_method' => $this->token_store()->connect_method(),
 			'connect_failed' => $is_failed,
 		];
 
@@ -632,8 +695,9 @@ class Search_Console {
 	 * @param array $data Localized script data.
 	 */
 	public function add_to_localize_script( array $data ): array {
-		$status             = $this->token_store()->status();
-		$data['gsc_status'] = $status;
+		$status                     = $this->token_store()->status();
+		$data['gsc_status']         = $status;
+		$data['gsc_connect_method'] = $this->token_store()->connect_method();
 		if ( 'needs-reconnect' === $status ) {
 			$reason = $this->token_store()->reconnect_reason();
 			if ( '' !== $reason ) {

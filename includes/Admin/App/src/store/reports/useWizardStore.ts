@@ -130,15 +130,28 @@ const INITIAL_WIZARD_STATE: WizardState = {
 };
 
 
-type FormatDefaults = {
-	classic: ContentBlock[];
-	story: ContentBlock[];
-};
+type FormatDefaults = Record<WizardState['format'], ContentBlock[]>;
 
 const DEFAULT_CONTENT: FormatDefaults = {
 	classic: DEFAULT_CLASSIC_BLOCKS,
-	story: DEFAULT_STORY_BLOCKS
+	story: DEFAULT_STORY_BLOCKS,
+
+	// The year in review has no content to choose.
+	year_in_review: []
 };
+
+/**
+ * The step to show instead of the content step: the year in review has no
+ * content to edit, so going forward skips to the recipients and going back
+ * to the format.
+ *
+ * @param step      The step to go to.
+ * @param direction 1 when moving forward, -1 when moving back.
+ * @param format    The report format.
+ * @return The step to show.
+ */
+const skipContentStep = ( step: number, direction: 1 | -1, format: WizardState['format']): number =>
+	2 === step && 'year_in_review' === format ? step + direction : step;
 
 const WIZARD_STEP_COUNT = 4;
 
@@ -384,8 +397,9 @@ export const useWizardStore = create<WizardStore>( ( set, get ) => ({
 	setIsEditingMode: ( v: boolean ) => set( ( state ) => ({ ...state, isEditingMode: v }) ),
 
 	// Step logic.
-	setCurrentStep: ( step: number ) =>
+	setCurrentStep: ( requestedStep: number ) =>
 		set( ( state ) => {
+			const step = skipContentStep( requestedStep, 1, state.wizard.format );
 			const isEditContentStep = 2 === step;
 			return {
 				wizard: { ...state.wizard, currentStep: step },
@@ -398,7 +412,7 @@ export const useWizardStore = create<WizardStore>( ( set, get ) => ({
 		set( ( state ) => {
 			const max = WIZARD_STEP_COUNT;
 			if ( state.wizard.currentStep < max ) {
-				const nextStep = state.wizard.currentStep + 1;
+				const nextStep = skipContentStep( state.wizard.currentStep + 1, 1, state.wizard.format );
 				const isEditContentStep = 2 === nextStep;
 				return {
 					wizard: { ...state.wizard, currentStep: nextStep },
@@ -412,7 +426,7 @@ export const useWizardStore = create<WizardStore>( ( set, get ) => ({
 	prevStep: () =>
 		set( ( state ) => {
 			if ( 1 < state.wizard.currentStep ) {
-				const prevStep = state.wizard.currentStep - 1;
+				const prevStep = skipContentStep( state.wizard.currentStep - 1, -1, state.wizard.format );
 				const isEditContentStep = 2 === prevStep;
 				return {
 					wizard: { ...state.wizard, currentStep: prevStep },
@@ -444,7 +458,10 @@ export const useWizardStore = create<WizardStore>( ( set, get ) => ({
 						...state.wizard,
 						format: newFormat,
 						channels: nextChannels,
-						content: [ ...DEFAULT_CONTENT[ newFormat ] ] as ContentBlock[]
+						content: [ ...DEFAULT_CONTENT[ newFormat ] ] as ContentBlock[],
+
+						// The year in review is always sent on its own: once, in January.
+						scheduled: 'year_in_review' === newFormat ? true : state.wizard.scheduled
 					}
 				};
 			}

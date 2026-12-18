@@ -55,6 +55,8 @@ return [
 		'menu_items'              => [],
 		'capabilities'            => 'manage_burst_statistics',
 		'menu_slug'               => 'burst#/goals',
+		// Essentials mode turns goal tracking off, which hides this page.
+		'feature'                 => 'goals',
 		'show_in_admin'           => true,
 		'show_in_plugin_overview' => true,
 	],

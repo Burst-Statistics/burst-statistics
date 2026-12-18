@@ -119,7 +119,7 @@ export const ScrollDepthBlock = ({ data, isLoadingData = false }: ScrollDepthBlo
 	const isLimited   = ! isLoadingData && ! isBuilding && meaningfulVisits < MIN_RELIABLE;
 
 	return (
-		<Block className="@lg:col-span-6 @xl:col-span-3">
+		<Block feedbackId="scroll_depth" className="@lg:col-span-6 @xl:col-span-3">
 			<BlockHeading
 				title={ __( 'Scroll depth', 'burst-statistics' ) }
 				className="border-b border-gray-200"

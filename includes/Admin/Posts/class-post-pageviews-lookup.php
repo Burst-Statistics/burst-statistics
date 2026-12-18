@@ -39,24 +39,11 @@ class Post_Pageviews_Lookup {
 	private static array $url_pageviews_cache = [];
 
 	/**
-	 * Per-request cache of negative archive page maps.
-	 *
-	 * @var array<string, array<int, int>>
-	 */
-	private static array $archive_negative_map_cache = [];
-
-	/**
-	 * Unclaimed dictionary rows read per query by get_archive_negative_page_map().
-	 */
-	private const ARCHIVE_MAP_BATCH_SIZE = 5000;
-
-	/**
 	 * Flush per-request pageview count caches.
 	 */
 	public static function flush_cache(): void {
-		self::$post_pageviews_cache       = [];
-		self::$url_pageviews_cache        = [];
-		self::$archive_negative_map_cache = [];
+		self::$post_pageviews_cache = [];
+		self::$url_pageviews_cache  = [];
 	}
 
 	/**
@@ -76,21 +63,6 @@ class Post_Pageviews_Lookup {
 				)
 			)
 		);
-	}
-
-	/**
-	 * Extract positive post IDs from a WP_Query instance's post__in argument.
-	 *
-	 * @param \WP_Query|null $query Target query.
-	 * @return array<int, int>
-	 */
-	public static function extract_post_ids_from_query( ?\WP_Query $query ): array {
-		if ( ! $query instanceof \WP_Query ) {
-			return [];
-		}
-
-		$post__in = (array) $query->get( 'post__in' );
-		return self::filter_positive_ids( $post__in );
 	}
 
 	/**
@@ -275,359 +247,6 @@ class Post_Pageviews_Lookup {
 	}
 
 	/**
-	 * Map negative burst_page_urls.ID dictionary IDs back to WP post IDs for unclaimed
-	 * archive/special pages (page_id = 0) when sorting post list tables by pageviews.
-	 *
-	 * Starts from unclaimed rows (page_id = 0) in burst_page_urls and matches candidate
-	 * slugs against post_name of the listed post types in bounded chunked queries,
-	 * avoiding expensive individual url_to_postid() or walking every post.
-	 * Dictionary-owned rows (burst_page_urls.page_id > 0) are resolved directly via the
-	 * database join in join_pageviews_table().
-	 *
-	 * The unclaimed rows are read in batches of ARCHIVE_MAP_BATCH_SIZE by primary key:
-	 * most of them are 404 and archive urls that match no post, and a site with
-	 * hundreds of thousands of those would otherwise exceed the memory limit.
-	 *
-	 * @param array<int, string> $post_types Active post types for the list query.
-	 * @param \WP_Query|null     $query      Target query instance.
-	 * @return array<int, int> Map of negative dictionary ID => target WP post ID.
-	 */
-	public static function get_archive_negative_page_map( array $post_types, ?\WP_Query $query = null ): array {
-		global $wpdb;
-
-		$allowed_post_ids = self::extract_post_ids_from_query( $query );
-		$cache_key        = get_current_blog_id() . ':' . implode( ',', $post_types ) . ':' . implode( ',', $allowed_post_ids );
-		if ( isset( self::$archive_negative_map_cache[ $cache_key ] ) ) {
-			return self::$archive_negative_map_cache[ $cache_key ];
-		}
-
-		$instance = new self();
-		if ( ! $instance->table_exists( 'burst_page_urls' ) ) {
-			return [];
-		}
-
-		$allowed_map = ! empty( $allowed_post_ids ) ? array_fill_keys( $allowed_post_ids, true ) : [];
-		$types       = array_values( $post_types );
-		if ( in_array( 'any', $types, true ) ) {
-			$types = array_values( get_post_types( [ 'public' => true ] ) );
-		}
-		$context = [
-			'front_id'     => self::get_listed_front_page_id( $post_types, $allowed_map ),
-			'home_path'    => trim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' ),
-			'slug_pattern' => self::permalink_slug_pattern(),
-			'types'        => $types,
-			'allowed_map'  => $allowed_map,
-		];
-
-		$dict_table       = $wpdb->prefix . 'burst_page_urls';
-		$timeout_ms       = $instance->resolve_query_timeout_ms( 'burst_query_timeout_ms', 'burst_query_timeout_ms_background' );
-		$negative_to_post = [];
-		$last_id          = 0;
-		do {
-			$sql = $instance->add_query_timeout_hint(
-				$wpdb->prepare( "SELECT ID, page_url FROM {$dict_table} WHERE page_id = 0 AND ID > %d ORDER BY ID LIMIT %d", $last_id, self::ARCHIVE_MAP_BATCH_SIZE ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- fixed table name.
-				$timeout_ms
-			);
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- prepared above.
-			$dict_rows = $wpdb->get_results( $sql, ARRAY_A );
-			if ( empty( $dict_rows ) || ! is_array( $dict_rows ) ) {
-				break;
-			}
-
-			$last_id          = (int) end( $dict_rows )['ID'];
-			$is_full_batch    = count( $dict_rows ) === self::ARCHIVE_MAP_BATCH_SIZE;
-			$negative_to_post = $instance->map_unclaimed_dict_batch( $dict_rows, $context, $negative_to_post );
-		} while ( $is_full_batch );
-
-		self::$archive_negative_map_cache[ $cache_key ] = $negative_to_post;
-		return $negative_to_post;
-	}
-
-	/**
-	 * The static front page, when the post list shows its post type and may include it.
-	 *
-	 * @param array<int, string> $post_types  Active post types for the list query.
-	 * @param array<int, bool>   $allowed_map Post IDs the list query is limited to, empty for no limit.
-	 * @return int Front page post ID, or 0 when the front page is not part of this list.
-	 */
-	private static function get_listed_front_page_id( array $post_types, array $allowed_map ): int {
-		if ( 'page' !== get_option( 'show_on_front' ) ) {
-			return 0;
-		}
-
-		$front_id = (int) get_option( 'page_on_front', 0 );
-		if ( $front_id <= 0 || ! is_post_status_viewable( (string) get_post_status( $front_id ) ) ) {
-			return 0;
-		}
-
-		$front_type = get_post_type( $front_id );
-		if ( ! is_string( $front_type ) || ( ! in_array( 'any', $post_types, true ) && ! in_array( $front_type, $post_types, true ) ) ) {
-			return 0;
-		}
-
-		return empty( $allowed_map ) || isset( $allowed_map[ $front_id ] ) ? $front_id : 0;
-	}
-
-	/**
-	 * Add the posts one batch of unclaimed dictionary rows belongs to.
-	 *
-	 * Front page urls map to the listed front page. Other rows are matched by the
-	 * post name or post id in their last url segment, and claimed only when their
-	 * path is the post's canonical permalink path (claim_dict_items_for_post()).
-	 *
-	 * @param array<int, array<string, string>> $dict_rows        Rows with ID and page_url.
-	 * @param array<string, mixed>              $context          Front page id, home path, slug pattern, post types and allowed map. Mixed: a fixed set of differently typed values.
-	 * @param array<int, int>                   $negative_to_post Map built so far.
-	 * @return array<int, int> Map of negative dictionary ID => target WP post ID.
-	 */
-	private function map_unclaimed_dict_batch( array $dict_rows, array $context, array $negative_to_post ): array {
-		$slug_to_dict_items = [];
-		$id_to_dict_items   = [];
-
-		foreach ( $dict_rows as $row ) {
-			$raw_url = (string) ( $row['page_url'] ?? '' );
-			if ( '' === $raw_url || '' !== (string) wp_parse_url( $raw_url, PHP_URL_QUERY ) ) {
-				continue;
-			}
-
-			$path = trim( (string) wp_parse_url( $raw_url, PHP_URL_PATH ), '/' );
-
-			// Check if URL represents the front page.
-			$is_home = false;
-			if ( '' === $path ) {
-				$is_home = true;
-			} elseif ( '' !== $context['home_path'] ) {
-				if ( $path === $context['home_path'] ) {
-					$is_home = true;
-				} elseif ( 0 === strpos( $path, $context['home_path'] . '/' ) ) {
-					$path = substr( $path, strlen( $context['home_path'] ) + 1 );
-				}
-			}
-
-			if ( 0 === stripos( $path, 'index.php/' ) ) {
-				$path = substr( $path, strlen( 'index.php/' ) );
-			} elseif ( 'index.php' === strtolower( $path ) ) {
-				$is_home = true;
-			}
-
-			$dict_id = - (int) $row['ID'];
-
-			if ( $is_home || '' === $path ) {
-				if ( $context['front_id'] > 0 ) {
-					$negative_to_post[ $dict_id ] = $context['front_id'];
-				}
-				continue;
-			}
-
-			$slug = basename( $path );
-			if ( '' === $slug ) {
-				continue;
-			}
-
-			$item = [
-				'dict_id'  => $dict_id,
-				'norm_url' => self::normalize_percent_encoding_hex( $raw_url ),
-				'path'     => $path,
-			];
-
-			$slug_to_dict_items[ $slug ][]               = $item;
-			$slug_to_dict_items[ strtolower( $slug ) ][] = $item;
-
-			// A post permalink does not have to end in the post name: with
-			// /archives/%post_id% the last segment is the post id, with
-			// /%postname%.html it carries a suffix. The slug alone then finds
-			// no post, while the display path does match on the permalink.
-			if ( '' === $context['slug_pattern'] || 1 !== preg_match( $context['slug_pattern'], $slug, $slug_parts ) ) {
-				continue;
-			}
-
-			$post_name = $slug_parts['name'] ?? '';
-			if ( '' !== $post_name && $post_name !== $slug ) {
-				$slug_to_dict_items[ $post_name ][]               = $item;
-				$slug_to_dict_items[ strtolower( $post_name ) ][] = $item;
-			}
-
-			$post_id = (int) ( $slug_parts['id'] ?? 0 );
-			if ( $post_id > 0 ) {
-				$id_to_dict_items[ $post_id ][] = $item;
-			}
-		}
-
-		if ( empty( $slug_to_dict_items ) || empty( $context['types'] ) ) {
-			return $negative_to_post;
-		}
-
-		$negative_to_post = $this->claim_dict_items_by_post_name( $slug_to_dict_items, $context['types'], $context['allowed_map'], $negative_to_post );
-		return $this->claim_dict_items_by_post_id( $id_to_dict_items, $context['types'], $context['allowed_map'], $negative_to_post );
-	}
-
-	/**
-	 * Claim dictionary items for the published posts whose post_name is one of their slugs.
-	 *
-	 * @param array<string, array<int, array<string, int|string>>> $slug_to_dict_items Dictionary items keyed by candidate slug.
-	 * @param array<int, string>                                   $types              Post types to match.
-	 * @param array<int, bool>                                     $allowed_map        Post IDs the list query is limited to, empty for no limit.
-	 * @param array<int, int>                                      $negative_to_post   Map built so far.
-	 * @return array<int, int> Map of negative dictionary ID => target WP post ID.
-	 */
-	private function claim_dict_items_by_post_name( array $slug_to_dict_items, array $types, array $allowed_map, array $negative_to_post ): array {
-		global $wpdb;
-
-		$unique_slugs = array_values( array_unique( array_map( 'strval', array_keys( $slug_to_dict_items ) ) ) );
-
-		// Query published posts matching any candidate slug in bounded chunks.
-		foreach ( array_chunk( $unique_slugs, 200 ) as $slug_chunk ) {
-			$slug_placeholders = implode( ',', array_fill( 0, count( $slug_chunk ), '%s' ) );
-			$type_placeholders = implode( ',', array_fill( 0, count( $types ), '%s' ) );
-			$params            = array_merge( $slug_chunk, $types );
-
-			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsFound, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-			$post_rows = $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT ID, post_name FROM {$wpdb->posts} WHERE post_name IN ({$slug_placeholders}) AND post_type IN ({$type_placeholders}) AND post_status = 'publish'",
-					$params
-				),
-				ARRAY_A
-			);
-			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsFound, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-			if ( empty( $post_rows ) || ! is_array( $post_rows ) ) {
-				continue;
-			}
-
-			foreach ( $post_rows as $post_row ) {
-				$matched_slug = (string) $post_row['post_name'];
-				$candidates   = array_merge(
-					$slug_to_dict_items[ $matched_slug ] ?? [],
-					$slug_to_dict_items[ strtolower( $matched_slug ) ] ?? []
-				);
-
-				$negative_to_post = $this->claim_dict_items_for_post( (int) $post_row['ID'], $candidates, $negative_to_post, $allowed_map );
-			}
-		}
-
-		return $negative_to_post;
-	}
-
-	/**
-	 * Claim dictionary items for the published posts whose id is the last segment of their url.
-	 *
-	 * @param array<int, array<int, array<string, int|string>>> $id_to_dict_items Dictionary items keyed by candidate post id.
-	 * @param array<int, string>                                $types            Post types to match.
-	 * @param array<int, bool>                                  $allowed_map      Post IDs the list query is limited to, empty for no limit.
-	 * @param array<int, int>                                   $negative_to_post Map built so far.
-	 * @return array<int, int> Map of negative dictionary ID => target WP post ID.
-	 */
-	private function claim_dict_items_by_post_id( array $id_to_dict_items, array $types, array $allowed_map, array $negative_to_post ): array {
-		global $wpdb;
-
-		// Query published posts whose id is the last url segment, in bounded chunks.
-		foreach ( $this->chunk_ids_for_in_list( array_keys( $id_to_dict_items ) ) as $id_chunk ) {
-			$id_placeholders   = implode( ',', array_fill( 0, count( $id_chunk ), '%d' ) );
-			$type_placeholders = implode( ',', array_fill( 0, count( $types ), '%s' ) );
-			$params            = array_merge( $id_chunk, $types );
-
-			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsFound, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-			$matched_ids = $wpdb->get_col(
-				$wpdb->prepare(
-					"SELECT ID FROM {$wpdb->posts} WHERE ID IN ({$id_placeholders}) AND post_type IN ({$type_placeholders}) AND post_status = 'publish'",
-					$params
-				)
-			);
-			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsFound, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-			foreach ( $matched_ids as $matched_id ) {
-				$matched_id       = (int) $matched_id;
-				$negative_to_post = $this->claim_dict_items_for_post( $matched_id, $id_to_dict_items[ $matched_id ] ?? [], $negative_to_post, $allowed_map );
-			}
-		}
-
-		return $negative_to_post;
-	}
-
-	/**
-	 * Regex that reads the post name or post id from the last segment of a
-	 * post permalink, for permalink structures whose last segment is not the
-	 * bare post name (e.g. /archives/%post_id% or /%postname%.html).
-	 *
-	 * @return string Regex with the named groups "name" and/or "id", or an
-	 *                empty string when the last segment is the post name itself.
-	 */
-	private static function permalink_slug_pattern(): string {
-		$last_segment = basename( trim( (string) get_option( 'permalink_structure', '' ), '/' ) );
-		if ( '' === $last_segment || '%postname%' === $last_segment ) {
-			return '';
-		}
-
-		$parts = preg_split( '/(%[a-z_]+%)/', $last_segment, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY );
-		if ( ! is_array( $parts ) ) {
-			return '';
-		}
-
-		// A named group may only occur once in a pattern.
-		$groups = [
-			'%postname%' => '(?P<name>.+?)',
-			'%post_id%'  => '(?P<id>\d+)',
-		];
-		$regex  = '';
-		$found  = false;
-		foreach ( $parts as $part ) {
-			if ( isset( $groups[ $part ] ) ) {
-				$regex          .= $groups[ $part ];
-				$groups[ $part ] = '.+?';
-				$found           = true;
-				continue;
-			}
-			$regex .= 1 === preg_match( '/^%[a-z_]+%$/', $part ) ? '.+?' : preg_quote( $part, '/' );
-		}
-
-		return $found ? '/^' . $regex . '$/i' : '';
-	}
-
-	/**
-	 * Map the candidate dictionary rows whose url is the canonical permalink
-	 * path of a post to that post. The canonical path is the authority: a
-	 * candidate that only shares the slug or id with the post is left out.
-	 *
-	 * @param int                                   $post_id          Matched WP post ID.
-	 * @param array<int, array<string, int|string>> $candidates       Dictionary items: dict_id, norm_url, path.
-	 * @param array<int, int>                       $negative_to_post Map built so far.
-	 * @param array<int, bool>                      $allowed_map      Post IDs the list query is limited to, empty for no limit.
-	 * @return array<int, int> Map of negative dictionary ID => target WP post ID.
-	 */
-	private function claim_dict_items_for_post( int $post_id, array $candidates, array $negative_to_post, array $allowed_map ): array {
-		if ( $post_id <= 0 || empty( $candidates ) ) {
-			return $negative_to_post;
-		}
-
-		if ( ! empty( $allowed_map ) && ! isset( $allowed_map[ $post_id ] ) ) {
-			return $negative_to_post;
-		}
-
-		$canonical_path = $this->canonical_page_path( $post_id );
-		if ( '' === $canonical_path ) {
-			return $negative_to_post;
-		}
-
-		$norm_canonical = strtolower( self::normalize_percent_encoding_hex( trim( $canonical_path, '/' ) ) );
-		foreach ( $candidates as $candidate ) {
-			$dict_id = (int) $candidate['dict_id'];
-			if ( isset( $negative_to_post[ $dict_id ] ) ) {
-				continue;
-			}
-
-			// Verify canonical path matches case-insensitively.
-			$cand_path = strtolower( self::normalize_percent_encoding_hex( trim( (string) $candidate['path'], '/' ) ) );
-			$cand_url  = strtolower( trim( (string) $candidate['norm_url'], '/' ) );
-			if ( $cand_path === $norm_canonical || $cand_url === $norm_canonical ) {
-				$negative_to_post[ $dict_id ] = $post_id;
-			}
-		}
-
-		return $negative_to_post;
-	}
-
-	/**
 	 * Resolve negative burst_page_urls.ID grain values belonging to each WP post ID.
 	 *
 	 * Covers posts whose permalink URL is tracked as an index or archive (page_id = 0
@@ -692,6 +311,7 @@ class Post_Pageviews_Lookup {
 		}
 
 		// 2. Rows matching the permalink paths (including unclaimed page_id = 0 archive URLs).
+		$has_unclaimed = false;
 		if ( ! empty( $all_urls ) ) {
 			foreach ( $instance->lookup_page_dictionary_rows_by_urls( array_keys( $all_urls ) ) as $row ) {
 				$row_url     = (string) $row['page_url'];
@@ -703,9 +323,16 @@ class Post_Pageviews_Lookup {
 					// Never steal dictionary rows already claimed by another post ID.
 					if ( 0 === $row_post_id || $target_post_id === $row_post_id ) {
 						$negative_map[ $target_post_id ][] = $neg_id;
+						$has_unclaimed                     = $has_unclaimed || 0 === $row_post_id;
 					}
 				}
 			}
+		}
+
+		if ( $has_unclaimed ) {
+			// The pageviews sort only follows claimed rows: have the claim
+			// pass (Unclaimed_Page_Urls) give this one its post id soon.
+			do_action( 'burst_unclaimed_page_url_found' );
 		}
 
 		foreach ( $negative_map as $post_id => $neg_ids ) {

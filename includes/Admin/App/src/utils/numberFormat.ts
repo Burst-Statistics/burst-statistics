@@ -19,7 +19,7 @@ function resolveFractionDigits( numeric: number, decimals: number, compact: bool
 /**
  * Resolve a BCP-47 locale tag from window.burst_settings?.locale safely.
  */
-function resolveIntlLocale(): string | undefined {
+export function resolveIntlLocale(): string | undefined {
 	const settings = ( globalThis as { burst_settings?: { locale?: string } }).burst_settings;
 	if ( ! settings?.locale ) {
 		return undefined;

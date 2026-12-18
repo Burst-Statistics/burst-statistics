@@ -2,11 +2,13 @@ import { createFileRoute, notFound } from '@tanstack/react-router';
 import OverviewBlock from '@/components/Dashboard/OverviewBlock';
 import TodayBlock from '@/components/Dashboard/TodayBlock';
 import GoalsBlock from '@/components/Dashboard/GoalsBlock';
+import LiveVisitorsBlock from '@/components/Dashboard/LiveVisitorsBlock';
 import TipsTricksBlock from '@/components/Dashboard/TipsTricksBlock';
 import OtherPluginsBlock from '@/components/Dashboard/OtherPluginsBlock';
 
 import { shouldLoadRoute } from '@/utils/helper';
-import { useIsFeatureEnabled } from '@/hooks/useIsFeatureEnabled';
+import { useTurnedOffFeatures } from '@/hooks/useTurnedOffFeatures';
+import TurnedOffFeaturesRow from '@/components/Common/TurnedOffFeaturesRow';
 
 export const Route = createFileRoute( '/' )({
 
@@ -20,15 +22,18 @@ export const Route = createFileRoute( '/' )({
 });
 
 function Dashboard() {
-	const isGoalsEnabled = useIsFeatureEnabled( 'goals' );
+	const turnedOff = useTurnedOffFeatures([ 'goals' ]);
+	const hasGoals = ! turnedOff.includes( 'goals' );
 
 	return (
 		<>
-			<OverviewBlock />
+			{/* Without goals, live visitors move out of the Overview tabs into the Goals block's place. */}
+			<OverviewBlock hideLiveVisitorsTab={ ! hasGoals } />
 			<TodayBlock />
-			{ isGoalsEnabled && <GoalsBlock /> }
+			{ hasGoals ? <GoalsBlock /> : <LiveVisitorsBlock /> }
 			<TipsTricksBlock />
 			<OtherPluginsBlock />
+			<TurnedOffFeaturesRow features={ turnedOff } />
 		</>
 	);
 }

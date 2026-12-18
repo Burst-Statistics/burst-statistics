@@ -16,7 +16,7 @@ class Diagnostic_Logs {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.7';
+	public const BUILD = '3.7.8';
 
 	private const RETENTION_DAYS = 90;
 
@@ -127,6 +127,52 @@ class Diagnostic_Logs {
 		}
 
 		$this->prune();
+	}
+
+	/**
+	 * Store an OAuth request outcome without recording its request or response
+	 * body. Diagnostics retain only operational metadata and error codes.
+	 *
+	 * @param string          $event    Event name.
+	 * @param \WP_Error|array $response The wp_remote_* result.
+	 * @param array           $context  Request context.
+	 */
+	public function add_remote_result( string $event, \WP_Error|array $response, array $context ): void {
+		if ( is_wp_error( $response ) ) {
+			$this->add(
+				$event,
+				'error',
+				'OAuth request failed before receiving a response.',
+				array_merge(
+					$context,
+					[
+						'wp_error' => [
+							'code'    => $response->get_error_code(),
+							'message' => $response->get_error_message(),
+						],
+					]
+				)
+			);
+			return;
+		}
+
+		$raw     = wp_remote_retrieve_body( $response );
+		$decoded = json_decode( $raw, true );
+		$this->add(
+			$event,
+			200 === (int) wp_remote_retrieve_response_code( $response ) ? 'success' : 'error',
+			'OAuth request completed.',
+			array_merge(
+				$context,
+				[
+					'response' => [
+						'http_status' => (int) wp_remote_retrieve_response_code( $response ),
+						'body_bytes'  => strlen( $raw ),
+						'error_code'  => is_scalar( $decoded['error'] ?? null ) ? sanitize_key( (string) $decoded['error'] ) : '',
+					],
+				]
+			)
+		);
 	}
 
 	/**

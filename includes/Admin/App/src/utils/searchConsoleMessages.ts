@@ -6,6 +6,11 @@ import { __, sprintf } from '@wordpress/i18n';
 export const SEARCH_CONSOLE_GUIDE_URL = 'https://burst-statistics.com/see-your-google-search-queries-right-in-your-burst-dashboard/#troubleshooting';
 
 /**
+ * Step-by-step guide for connecting Search Console with a service account JSON key.
+ */
+export const SEARCH_CONSOLE_SERVICE_ACCOUNT_GUIDE_URL = 'https://burst-statistics.com/guides/how-to-connect-google-search-console-with-a-service-account/';
+
+/**
  * Status line shown in the settings field while Search Console is connected.
  */
 export interface SearchConsolePropertyMessage {
@@ -74,6 +79,71 @@ export function getSearchConsolePropertyMessage(
 ): SearchConsolePropertyMessage | null {
 	const build = propertyMessageBuilders[ propertyStatus ?? '' ];
 	return build ? build( property, siteUrl, retryAt ) : null;
+}
+
+const MAX_SERVICE_ACCOUNT_FILE_BYTES = 65536;
+
+function isPlainRecord( value: unknown ): value is Record<string, unknown> {
+	return 'object' === typeof value && null !== value && ! Array.isArray( value );
+}
+
+function hasNonEmptyString( record: Record<string, unknown>, key: string ): boolean {
+	const value = record[key];
+	return 'string' === typeof value && 0 < value.trim().length;
+}
+
+/**
+ * Validate a Google Cloud service account JSON string before sending it over REST.
+ *
+ * @param rawJson Pasted or uploaded JSON text.
+ * @return A translated validation error, or null when the required fields are present.
+ */
+export function validateServiceAccountJson( rawJson: string ): string | null {
+	if ( 0 === rawJson.trim().length ) {
+		return __( 'Paste or upload your Google service account JSON key first.', 'burst-statistics' );
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse( rawJson );
+	} catch {
+		return __( 'The service account key must be valid JSON.', 'burst-statistics' );
+	}
+
+	if ( ! isPlainRecord( parsed ) ) {
+		return __( 'The service account key must be a JSON object.', 'burst-statistics' );
+	}
+
+	const fieldChecks: Array<[boolean, string]> = [
+		[ 'service_account' === parsed.type, __( 'The JSON key must have "type" set to "service_account".', 'burst-statistics' ) ],
+		[ hasNonEmptyString( parsed, 'client_email' ), __( 'The service account JSON must contain a valid "client_email".', 'burst-statistics' ) ],
+		[ hasNonEmptyString( parsed, 'private_key' ), __( 'The service account JSON must contain a "private_key".', 'burst-statistics' ) ]
+	];
+	const failed = fieldChecks.find( ([ valid ]) => ! valid );
+	return failed ? failed[1] : null;
+}
+
+/**
+ * Validate and read a user-selected service account JSON key file.
+ *
+ * @param file File selected from the file input.
+ * @return Object with either `{ contents }` or `{ error }`.
+ */
+export async function readServiceAccountJsonFile( file: File ): Promise<{ contents?: string; error?: string }> {
+	const isJsonFile = 'application/json' === file.type || file.name.toLowerCase().endsWith( '.json' );
+	if ( ! isJsonFile ) {
+		return { error: __( 'Choose a .json service account key file.', 'burst-statistics' ) };
+	}
+
+	if ( file.size > MAX_SERVICE_ACCOUNT_FILE_BYTES ) {
+		return { error: __( 'The uploaded JSON key is too large.', 'burst-statistics' ) };
+	}
+
+	try {
+		return { contents: await file.text() };
+	} catch {
+		return { error: __( 'Could not read the selected JSON file.', 'burst-statistics' ) };
+	}
 }
 
 /**

@@ -94,7 +94,7 @@ const ConnectedSearchQueriesBlock = ({
 	const viewModel = getSearchQueriesViewModel( data, isError );
 
 	return (
-		<Block className={ blockClassName }>
+		<Block feedbackId="search_queries" className={ blockClassName }>
 			<BlockHeading
 				title={ __( 'Search queries', 'burst-statistics' ) }
 				className="border-b border-gray-200"

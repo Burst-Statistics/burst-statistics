@@ -3,6 +3,7 @@
 namespace Burst\Traits;
 
 use Burst\Admin\Upgrade;
+use Burst\Frontend\Page_Path;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -93,7 +94,7 @@ trait Database_Helper {
 	 * bump-version.sh updates the literal.
 	 */
 	public function database_helper_build(): string {
-		return '3.7.7';
+		return '3.7.8';
 	}
 
 	/**
@@ -2732,18 +2733,9 @@ trait Database_Helper {
 		$url = str_replace( $parsed['host'], strtolower( $parsed['host'] ), $url );
 
 		// Add trailing slash when there is no query string and the last path
-		// segment has no file extension. Use basename + strrchr instead of
-		// pathinfo() to avoid false positives on version numbers like /v2.1/.
-		if ( empty( $parsed['query'] ) ) {
-			$path      = $parsed['path'] ?? '/';
-			$last_seg  = basename( $path );
-			$extension = strpos( $last_seg, '.' ) !== false
-				? ltrim( (string) strrchr( $last_seg, '.' ), '.' )
-				: '';
-
-			if ( '' === $extension ) {
-				$url = trailingslashit( $url );
-			}
+		// segment has no file extension.
+		if ( empty( $parsed['query'] ) && ! Page_Path::has_file_extension( $parsed['path'] ?? '/' ) ) {
+			$url = trailingslashit( $url );
 		}
 
 		return $url;

@@ -132,7 +132,7 @@ const router = createRouter({
 const ROUTE_COMPONENT_KEYS = [ 'component', 'errorComponent', 'pendingComponent', 'notFoundComponent' ] as const;
 
 // Routes without a menu entry, reached from within other pages.
-const NON_MENU_ROUTES = new Set([ 'page', 'table', 'story' ]);
+const NON_MENU_ROUTES = new Set([ 'page', 'table', 'story', 'year-in-review' ]);
 
 interface PreloadableComponent {
 	preload?: () => Promise<unknown>;

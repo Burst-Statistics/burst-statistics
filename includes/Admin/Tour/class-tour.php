@@ -522,7 +522,7 @@ class Tour {
 	 * @return array<int, array<string, mixed>>
 	 */
 	public function get_overview_steps(): array {
-		return [
+		$steps = [
 			[
 				'id'        => 'overview_intro',
 				'section'   => 'overview',
@@ -566,6 +566,13 @@ class Tour {
 				'route'     => '/',
 			],
 		];
+
+		// Essentials mode hides the Goals block, so this step would point at nothing.
+		if ( ! $this->is_feature_enabled( 'goals' ) ) {
+			$steps = array_values( array_filter( $steps, fn( array $step ): bool => 'overview_goals' !== $step['id'] ) );
+		}
+
+		return $steps;
 	}
 
 	/**
@@ -1256,7 +1263,8 @@ class Tour {
 			$this->get_engagement_steps(),
 			$this->get_reporting_steps(),
 			$this->get_customization_steps(),
-			$this->get_goals_steps(),
+			// Essentials mode hides the Goals page, so its steps would point at nothing.
+			$this->is_feature_enabled( 'goals' ) ? $this->get_goals_steps() : [],
 			$this->get_settings_steps()
 		);
 

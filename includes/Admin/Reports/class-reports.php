@@ -10,7 +10,9 @@ use Burst\Admin\Reports\DomainTypes\Report_Format;
 use Burst\Admin\Reports\DomainTypes\Report_Frequency;
 use Burst\Admin\Reports\DomainTypes\Report_Log_Status;
 use Burst\Admin\Reports\DomainTypes\Report_Week_Of_Month;
+use Burst\Admin\Share\Services\Share_Token_Store;
 use Burst\Admin\Statistics\Statistics_Query;
+use Burst\Admin\Year_In_Review\Year_In_Review;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Database_Helper;
 use Burst\Traits\Helper;
@@ -35,7 +37,7 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 		 *
 		 * @var string
 		 */
-		public const BUILD = '3.7.7';
+		public const BUILD = '3.7.8';
 
 		/**
 		 * Constructor
@@ -264,6 +266,13 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 				];
 			}
 
+			if ( Report_Format::YEAR_IN_REVIEW === $report->format && ! Year_In_Review::is_story_ready() ) {
+				return [
+					'success' => false,
+					'message' => __( 'The year in review is not ready yet. It is sent when it is counted in January.', 'burst-statistics' ),
+				];
+			}
+
 			$report->set_next_send_timestamp( time() );
 
 			// Use a dedicated test queue ID so a manual send never collides with
@@ -351,6 +360,7 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 
 			// Capture original content before overwriting (used for AI summary regeneration check).
 			$original_content = $report->content;
+			$original_format  = $report->format;
 
 			foreach ( $map as $request_key => $property ) {
 				if ( array_key_exists( $request_key, $data ) ) {
@@ -376,6 +386,16 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 			// next email send refreshes it again via build_report().
 			if ( $report->scheduled ) {
 				$report->fixed_end_date = gmdate( 'Y-m-d', strtotime( 'yesterday' ) );
+			}
+
+			// A link opens the page of the format it was made for, for as long as
+			// that format allows; a new format gets a new link on the next send.
+			// The old link goes first: if it stays, the report keeps its old format.
+			if ( Report_Format::from_string( $report->format ) !== $original_format && ! Share_Token_Store::remove_report_tokens( $report->id ) ) {
+				return [
+					'success' => false,
+					'message' => __( 'The report link could not be replaced. Please try again.', 'burst-statistics' ),
+				];
 			}
 
 			if ( ! $report->save() ) {
@@ -883,6 +903,11 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 			foreach ( $ids as $id ) {
 				$report = new Report( (int) $id );
 
+				if ( Report_Format::YEAR_IN_REVIEW === $report->format ) {
+					$this->maybe_send_year_in_review_report( $report );
+					continue;
+				}
+
 				// The most recent scheduled occurrence at or before now (or null
 				// when the report has no usable schedule).
 				$due = $report->next_send_timestamp;
@@ -907,22 +932,63 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 				// been queued/sent, it is logged and must not be sent again. This
 				// is what makes the catch-up window safe to keep re-evaluating.
 				$queue_id = $this->get_queue_id_from_timestamp( $due );
-				if ( Report_Logs::instance()->queue_exists( $report->id, $queue_id, 1 ) ) {
-					self::error_log( "Report email: report $id occurrence $queue_id already sent, skipping." );
+				if ( ! $this->claim_occurrence( $report, $queue_id ) ) {
 					continue;
 				}
-
-				// Guard against two parallel cron processes entering at once,
-				// before the first one has had a chance to write its log entry.
-				$transient_key = 'burst_report_sent_' . $report->id;
-				if ( get_transient( $transient_key ) ) {
-					self::error_log( "Report email: report $id already handled in this run (transient set), skipping." );
-					continue;
-				}
-				set_transient( $transient_key, $due, 5 * MINUTE_IN_SECONDS );
 
 				$this->send_report_instance( $report );
 			}
+		}
+
+		/**
+		 * Claim one send of a report: false when it already went out, or when
+		 * another cron process is sending it right now.
+		 *
+		 * Side effects: sets a five-minute guard transient when the send is claimed.
+		 *
+		 * @param Report $report   The report.
+		 * @param string $queue_id The queue id of the send.
+		 * @return bool Whether this process may send it.
+		 */
+		private function claim_occurrence( Report $report, string $queue_id ): bool {
+			if ( Report_Logs::instance()->queue_exists( $report->id, $queue_id, 1 ) ) {
+				self::error_log( "Report email: report $report->id occurrence $queue_id already sent, skipping." );
+				return false;
+			}
+
+			// Guard against two parallel cron processes entering at once,
+			// before the first one has had a chance to write its log entry.
+			$transient_key = 'burst_report_sent_' . $report->id;
+			if ( get_transient( $transient_key ) ) {
+				self::error_log( "Report email: report $report->id already handled in this run (transient set), skipping." );
+				return false;
+			}
+			set_transient( $transient_key, $queue_id, 5 * MINUTE_IN_SECONDS );
+			return true;
+		}
+
+		/**
+		 * Send a year in review report once a year: on the first hourly run
+		 * after the story is ready in its month, so not on the report's own
+		 * schedule. The queue id is the first day of that month, which makes the
+		 * send once per report and year.
+		 *
+		 * Side effects: may schedule the first email batch and set a short guard transient.
+		 *
+		 * @param Report $report An enabled, scheduled year in review report.
+		 */
+		private function maybe_send_year_in_review_report( Report $report ): void {
+			if ( ! Year_In_Review::is_entry_open() ) {
+				return;
+			}
+
+			$queue_id = wp_date( 'Y-m-01' );
+			if ( ! $this->claim_occurrence( $report, $queue_id ) ) {
+				return;
+			}
+
+			self::error_log( "Report email: sending the year in review of report $report->id." );
+			$this->send_report_instance( $report, $queue_id );
 		}
 
 		/**
@@ -1410,6 +1476,10 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 		 * @return string|null Story URL if generated, null otherwise.
 		 */
 		private function build_report( Mailer $mailer, string $frequency, array $content, string $format ): ?string {
+			if ( Report_Format::YEAR_IN_REVIEW === $format ) {
+				return $this->build_year_in_review_report( $mailer );
+			}
+
 			$date_range = new Date_Range( $frequency );
 			// report_id is 0 when unset; Report::__construct() treats 0 as "no id".
 			$report    = new Report( $mailer->report_id );
@@ -1494,6 +1564,29 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 			}
 
 			return $story_url;
+		}
+
+		/**
+		 * Build the year in review email: a title and a button to the story.
+		 *
+		 * @param Mailer $mailer Mailer instance.
+		 * @return string The link to the story.
+		 */
+		private function build_year_in_review_report( Mailer $mailer ): string {
+			$year = Year_In_Review::story_year();
+			$url  = $this->get_story_url( $mailer->report_id );
+			// translators: %1$d is the year, %2$s is the website's domain name (e.g., example.com).
+			$title = sprintf( __( 'The %1$d of %2$s in review', 'burst-statistics' ), $year, $mailer->pretty_domain );
+			$mailer->set_subject( $title );
+			$mailer->set_title( $title );
+			$mailer->set_message( '' );
+			$mailer->set_read_more_button_url( $url )
+				->set_read_more_button_text( __( 'Play', 'burst-statistics' ) )
+				->set_read_more_header( '' )
+				// translators: %1$d is the year, %2$s is the website's domain name (e.g., example.com).
+				->set_read_more_teaser( sprintf( __( 'See what %2$s did in %1$d: its visitors, busiest day and top pages, in one short story.', 'burst-statistics' ), $year, $mailer->pretty_domain ) )
+				->set_force_read_more( true );
+			return $url;
 		}
 
 		/**
@@ -1588,11 +1681,12 @@ if ( ! class_exists( 'Burst\Admin\Reports\Reports' ) ) {
 				$share_links = array_values( $share_links );
 				$share_link  = $share_links[0];
 				$token       = $share_link['token'];
+				$tab         = Report_Format::share_tab( ( new Report( $report_id ) )->format );
 				// During cron, site_url() may return http:// while the site runs on https://.
 				// Normalize to the same scheme as BURST_URL to ensure the link is correct.
 				// Story links are now first-class path routes on /burst-dashboard/story/.
 				$burst_scheme = wp_parse_url( BURST_URL, PHP_URL_SCHEME );
-				return set_url_scheme( site_url( '/burst-dashboard/story/?burst_share_token=' . $token ), $burst_scheme );
+				return set_url_scheme( site_url( '/burst-dashboard/' . $tab . '/?burst_share_token=' . $token ), $burst_scheme );
 			}
 			return '';
 		}

@@ -45,7 +45,7 @@ const GoalsCompared = (): JSX.Element => {
 	const largest = Math.max( 1, ...rows.map( ( row ) => row.stats.conversions ) );
 
 	return (
-		<Block data-tour="goals-compared">
+		<Block feedbackId="goals_compared" data-tour="goals-compared">
 			<BlockHeading
 				title={__( 'Goals compared', 'burst-statistics' )}
 				className="border-b border-gray-200"

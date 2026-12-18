@@ -333,8 +333,11 @@ export const useTourStore = create<TourState>( ( set, get ) => ({
 	resumeFromSection: async( sectionId: string ) => {
 		const steps = await prepareTourSession( get().steps, get().tourId || 'dashboard' );
 
-		const startStepIndex = getSectionStartingStepIndex( sectionId, steps );
-		const section = getSectionById( sectionId, steps );
+		// The stored section can be gone, such as Goals after essentials mode
+		// was turned on: resume from the first section instead.
+		const section = getSectionById( sectionId, steps ) ?? getSectionById( 'overview', steps );
+		const resumeSectionId = section?.id ?? sectionId;
+		const startStepIndex = getSectionStartingStepIndex( resumeSectionId, steps );
 
 		if ( 'undefined' !== typeof window && section ) {
 			window.location.hash = '#' + section.route;
@@ -344,7 +347,7 @@ export const useTourStore = create<TourState>( ( set, get ) => ({
 			steps,
 			tourActive: true,
 			stepIndex: startStepIndex,
-			lastSectionId: sectionId,
+			lastSectionId: resumeSectionId,
 			mockDataActive: true,
 			isHotspotActive: false,
 			interactionComplete: false,
@@ -352,7 +355,7 @@ export const useTourStore = create<TourState>( ( set, get ) => ({
 		});
 
 		invalidateAllBurstQueries();
-		void get().updateSectionProgress( sectionId );
+		void get().updateSectionProgress( resumeSectionId );
 	},
 
 	restartTour: async() => {

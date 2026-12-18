@@ -68,13 +68,7 @@ class Burst_Onboarding {
 	 */
 	public function load_steps( array $steps ): array {
 		unset( $steps );
-		$steps = include __DIR__ . '/steps.php';
-		// if defined( 'BURST_HEADLESS_DOMAIN'), remove the step with id='tracking', as the tracking target is now another website.
-		if ( defined( 'BURST_HEADLESS_DOMAIN' ) ) {
-			$steps = array_filter( $steps, fn( $step ) => $step['id'] !== 'tracking' );
-			$steps = array_values( $steps );
-		}
-		return $steps;
+		return include __DIR__ . '/steps.php';
 	}
 
 	/**

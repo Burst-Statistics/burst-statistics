@@ -30,7 +30,7 @@ class Share {
 		$this->auth    = new Share_Auth( $this );
 		$this->ui      = new Share_UI( $this );
 
-		$this->shareable_tabs_ids = [ 'statistics', 'sources', 'sales', 'story', 'engagement' ];
+		$this->shareable_tabs_ids = [ 'statistics', 'sources', 'sales', 'story', 'engagement', 'year-in-review' ];
 	}
 
 	/**

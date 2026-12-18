@@ -29,7 +29,7 @@ class Upgrade {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.7';
+	public const BUILD = '3.7.8';
 
 	/**
 	 * How often one version may postpone the upgrade for a table that does not
@@ -885,6 +885,10 @@ class Upgrade {
 		if ( null !== $prev_version && version_compare( $prev_version, '3.7.7', '<' ) ) {
 			$this->mark_noop_upgrade( '3.7.7', $prev_version );
 			$this->repair_viewer_on_network_site();
+		}
+
+		if ( null !== $prev_version && version_compare( $prev_version, '3.7.8', '<' ) ) {
+			$this->mark_noop_upgrade( '3.7.8', $prev_version );
 		}
 
 		// bump-version.sh inserts new release versions above this line — do not remove.

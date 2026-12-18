@@ -11,6 +11,10 @@ export const POPOVER_WIDTH = 400;
 const VIEWPORT_PADDING = 12;
 const TRIGGER_GAP = 10;
 
+// Smallest left offset of the caret inside the popover, and half the caret's width.
+const ARROW_MIN_LEFT = 20;
+const ARROW_HALF_WIDTH = 7;
+
 /**
  * Trim leading '/' characters in linear time without regex backtracking.
  *
@@ -106,7 +110,7 @@ function getViewportSize(): { width: number; height: number } | null {
 function computeArrowLeft( rect: DOMRect, clampedLeft: number, viewportWidth: number ): number {
 	const triggerCenter = rect.left + rect.width / 2;
 	const effectiveWidth = Math.max( 60, Math.min( POPOVER_WIDTH, viewportWidth - VIEWPORT_PADDING * 2 ) );
-	return Math.round( Math.min( Math.max( 20, triggerCenter - clampedLeft - 7 ), Math.max( 20, effectiveWidth - 34 ) ) );
+	return Math.round( Math.min( Math.max( ARROW_MIN_LEFT, triggerCenter - clampedLeft - ARROW_HALF_WIDTH ), Math.max( ARROW_MIN_LEFT, effectiveWidth - 34 ) ) );
 }
 
 /**
@@ -153,18 +157,35 @@ export function reuseIfUnchangedCoords( prev: PopoverCoords, next: PopoverCoords
 }
 
 /**
+ * Resolve the popover's unclamped left edge for an anchor alignment.
+ *
+ * @param {DOMRect}                    rect  - Trigger bounding rect.
+ * @param {'left'|'right'|'center'}   align - Horizontal anchor relative to the trigger.
+ * @return {number} Left edge in viewport pixels, before clamping.
+ */
+function resolveDesiredLeft( rect: DOMRect, align: 'left' | 'right' | 'center' ): number {
+	if ( 'right' === align ) {
+		return rect.right - POPOVER_WIDTH + 16;
+	}
+	if ( 'center' === align ) {
+		return rect.left + rect.width / 2 - ARROW_MIN_LEFT - ARROW_HALF_WIDTH;
+	}
+	return rect.left;
+}
+
+/**
  * Calculate coordinates strictly anchored directly underneath a trigger element.
  * Keeps the dialog attached under its trigger button rather than sliding over it;
  * in `document` mode, extends normal document flow so users scroll the viewport to view long popovers.
  *
  * @param {HTMLElement}         el    - Trigger button element.
- * @param {'left'|'right'}      align - Horizontal anchor edge relative to trigger.
+ * @param {'left'|'right'|'center'} align - Horizontal anchor edge relative to trigger; `'center'` opens rightwards with the caret on the trigger's centre, for triggers narrower than the caret's minimum offset.
  * @param {PopoverPositionMode} mode  - `'document'` for `position: absolute` (body-scrolled pages) or `'viewport'` for `position: fixed`.
  * @return {PopoverCoords} Rounded screen or document coordinates, caret offset, and optional viewport height cap.
  */
 export function calculateAnchoredCoords(
 	el: HTMLElement,
-	align: 'left' | 'right' = 'left',
+	align: 'left' | 'right' | 'center' = 'left',
 	mode: PopoverPositionMode = 'document'
 ): PopoverCoords {
 	const viewport = getViewportSize();
@@ -172,12 +193,12 @@ export function calculateAnchoredCoords(
 		return {
 			top: VIEWPORT_PADDING,
 			left: VIEWPORT_PADDING,
-			arrowLeft: 20
+			arrowLeft: ARROW_MIN_LEFT
 		};
 	}
 
 	const rect = el.getBoundingClientRect();
-	const desiredLeft = 'right' === align ? rect.right - POPOVER_WIDTH + 16 : rect.left;
+	const desiredLeft = resolveDesiredLeft( rect, align );
 	const maxLeft = Math.max( VIEWPORT_PADDING, viewport.width - POPOVER_WIDTH - VIEWPORT_PADDING );
 	const clampedViewportLeft = Math.min( Math.max( VIEWPORT_PADDING, desiredLeft ), maxLeft );
 	const arrowLeft = computeArrowLeft( rect, clampedViewportLeft, viewport.width );

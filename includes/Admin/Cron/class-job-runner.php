@@ -242,6 +242,7 @@ class Job_Runner {
 			'burst_ai_crawler_page_retention',
 			'burst_import_iteration',
 			'burst_export_cron_iteration',
+			'burst_year_in_review_iteration',
 		];
 		$iteration_hooks = array_values( array_diff( $iteration_hooks, $ignore_hooks ) );
 

@@ -255,45 +255,116 @@ trait Helper {
 	/**
 	 * Get the upload dir, creating it when it does not exist yet.
 	 *
-	 * Newly created directories are hardened against direct HTTP access with
-	 * an index.php and a "Deny from all" .htaccess, unless $public is true:
-	 * the generated tracking scripts must stay reachable by the browser, so a
-	 * Deny in those directories would break tracking on Apache.
+	 * Every directory level is created here, one at a time, and hardened against
+	 * direct HTTP access: uploads/burst/ and each directory between it and the
+	 * target get an index.php, so a server that lists directories cannot reveal
+	 * the random token of a directory below it (such as buffer/<token>). Only the
+	 * target itself also gets a "Deny from all" .htaccess, because a Deny on a
+	 * parent would block a public directory below it. A public target ($is_public)
+	 * gets neither: the generated tracking scripts must stay reachable by the
+	 * browser, so a Deny there would break tracking on Apache.
 	 *
-	 * @param string $path   Sub path below the uploads dir.
-	 * @param bool   $root   Use the uploads root instead of uploads/burst/.
+	 * A directory that cannot be created or written to (e.g. a root-owned
+	 * uploads/burst/ created by WP-CLI) is at most logged, never a PHP warning;
+	 * callers check is_dir() on the returned path.
+	 *
+	 * Side effect: creates directories and writes index.php and .htaccess files.
+	 *
+	 * @param string $path      Sub path below the uploads dir.
+	 * @param bool   $root      Use the uploads root instead of uploads/burst/.
 	 * @param bool   $is_public Skip the hardening files for a directory that is served to visitors.
+	 * @return string The directory path, with a trailing slash.
 	 */
 	protected function upload_dir( string $path = '', bool $root = false, bool $is_public = false ): string {
 		$upload_dir = $this->upload_path( $path, $root );
-		if ( ! is_dir( $upload_dir ) ) {
-			wp_mkdir_p( $upload_dir );
+
+		// With $root the levels above the target belong to WordPress, not to Burst,
+		// and the uploads root itself is never hardened.
+		$trimmed_path = trim( $path, '/' );
+		$levels       = [ '' ];
+		$segments     = explode( '/', $trimmed_path );
+		if ( $root ) {
+			$levels   = '' === $trimmed_path ? [] : [ $trimmed_path ];
+			$segments = [];
 		}
-		// wp_mkdir_p() fails silently when the parent is not writable (e.g. a
-		// root-owned uploads/burst/ created by WP-CLI); writing into a missing
-		// directory would only add PHP warnings, so callers check is_dir() instead.
-		if ( ! $is_public && is_dir( $upload_dir ) ) {
-			// Harden the directory against direct HTTP access.
-			if ( ! file_exists( $upload_dir . 'index.php' ) ) {
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-				file_put_contents( $upload_dir . 'index.php', "<?php\n// Silence is golden.\n" );
+		$relative = '';
+		foreach ( $segments as $segment ) {
+			if ( '' === $segment ) {
+				continue;
 			}
-			if ( ! file_exists( $upload_dir . '.htaccess' ) ) {
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-				file_put_contents( $upload_dir . '.htaccess', "Deny from all\n" );
-			}
+			$relative .= $segment . '/';
+			$levels[]  = $relative;
 		}
 
-		// Ensure parent uploads/burst/ has an index.php to prevent directory listing.
-		if ( ! $root ) {
-			$burst_root = $this->upload_path();
-			if ( is_dir( $burst_root ) && ! file_exists( $burst_root . 'index.php' ) ) {
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors.Discouraged
-				@file_put_contents( $burst_root . 'index.php', "<?php\n// Silence is golden.\n" );
+		$last = count( $levels ) - 1;
+		foreach ( $levels as $index => $level ) {
+			$dir = $this->upload_path( $level, $root );
+			if ( ! is_dir( $dir ) && ! wp_mkdir_p( $dir ) ) {
+				self::log_upload_dir_failure( 'Could not create upload directory ' . $dir );
+				break;
+			}
+
+			$is_target = $index === $last;
+			if ( $is_target && $is_public ) {
+				continue;
+			}
+			$this->write_protection_file( $dir . 'index.php', "<?php\n// Silence is golden.\n" );
+			// uploads/burst/ itself holds the public js/ directory, so it is never denied.
+			if ( $is_target && '' !== $level ) {
+				$this->write_protection_file( $dir . '.htaccess', "Deny from all\n" );
 			}
 		}
 
 		return $upload_dir;
+	}
+
+	/**
+	 * Write a file that protects an upload directory, unless it already exists.
+	 *
+	 * A directory that is not writable must not break the request, so a failed
+	 * write is logged instead of raising a PHP warning.
+	 *
+	 * Side effect: creates the file.
+	 *
+	 * @param string $file     Absolute path of the file.
+	 * @param string $contents Contents of the file.
+	 */
+	private function write_protection_file( string $file, string $contents ): void {
+		if ( file_exists( $file ) ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === @file_put_contents( $file, $contents ) ) {
+			self::log_upload_dir_failure( 'Could not write ' . $file );
+		}
+	}
+
+	/**
+	 * Log that an upload directory could not be created or hardened.
+	 *
+	 * The upload_dir() function also runs on page views and tracking hits, where
+	 * an unwritable directory would add log lines on every request. So only
+	 * admin, cron, WP-CLI and logged-in Burst REST requests log, at most once
+	 * per request. The flag is a constant, not a static variable: every class
+	 * that uses this trait gets its own copy of a static.
+	 *
+	 * Side effect: writes to the PHP error log (only with WP_DEBUG) and defines
+	 * BURST_UPLOAD_DIR_FAILURE_LOGGED.
+	 *
+	 * @param string $message The message to log.
+	 */
+	private static function log_upload_dir_failure( string $message ): void {
+		if ( defined( 'BURST_UPLOAD_DIR_FAILURE_LOGGED' ) ) {
+			return;
+		}
+		$is_admin_rest = function_exists( 'burst_is_logged_in_rest' ) && burst_is_logged_in_rest();
+		if ( ! is_admin() && ! wp_doing_cron() && ! ( defined( 'WP_CLI' ) && WP_CLI ) && ! $is_admin_rest ) {
+			return;
+		}
+
+		define( 'BURST_UPLOAD_DIR_FAILURE_LOGGED', true );
+		self::error_log( $message );
 	}
 
 	/**

@@ -6,9 +6,11 @@ import { toast } from '@/utils/toast';
 
 type GSCStatus = 'connected' | 'disconnected' | 'needs-reconnect';
 type GSCPropertyStatus = 'matched' | 'none' | 'paused' | 'pending';
+type GSCConnectMethod = 'none' | 'oauth' | 'service_account';
 
 interface GSCStatusResponse {
 	status: GSCStatus;
+	connect_method?: GSCConnectMethod;
 	reconnect_reason?: string;
 	connect_failed?: boolean;
 	property?: string;
@@ -19,6 +21,7 @@ interface GSCStatusResponse {
 
 interface UseGSCDataReturn {
 	status: GSCStatus;
+	connectMethod: GSCConnectMethod;
 	reconnectReason: string;
 	property: string;
 	propertyStatus: GSCPropertyStatus | null;
@@ -26,9 +29,13 @@ interface UseGSCDataReturn {
 	retryAt: number;
 	isFetching: boolean;
 	isConnecting: boolean;
+	isSavingServiceAccount: boolean;
 	isDisconnecting: boolean;
 	error: string | null;
+	serviceAccountError: string | null;
 	connect: () => void;
+	connectServiceAccount: ( credentialsJson: string ) => Promise<boolean>;
+	clearServiceAccountError: () => void;
 	cancelConnect: () => void;
 	disconnect: ( revoke?: boolean ) => void;
 }
@@ -74,8 +81,31 @@ function getDisconnectErrorMessage( res?: GSCDisconnectResponse ): string | null
 	return __( 'Could not disconnect Google Search Console. Please try again.', 'burst-statistics' );
 }
 
+/**
+ * Read the connection state localized on page load, used until the first status request returns.
+ *
+ * @return The localized status payload, with defaults for missing values.
+ */
+function getInitialGSCStatus(): GSCStatusResponse {
+	const settings = ( window as any ).burst_settings ?? {}; // eslint-disable-line @typescript-eslint/no-explicit-any
+	return {
+		status: settings.gsc_status ?? 'disconnected',
+		connect_method: settings.gsc_connect_method ?? 'none',
+		reconnect_reason: settings.gsc_reconnect_reason ?? ''
+	};
+}
+
 const POLL_INTERVAL = 1500;
 const POLL_TIMEOUT = 15 * 60 * 1000;
+
+async function submitServiceAccountCredentials( credentialsJson: string ): Promise<{ connected: boolean; message: string }> {
+	const fallbackMessage = __( 'Could not connect using the service account key.', 'burst-statistics' );
+	const res: any = await doAction( 'gsc_connect_service_account', { credentials_json: credentialsJson }).catch( () => ({}) ); // eslint-disable-line @typescript-eslint/no-explicit-any
+	return {
+		connected: 'connected' === res?.status,
+		message: res?.message || fallbackMessage
+	};
+}
 
 /**
  * Drives the Google Search Console connect flow from the React app:
@@ -92,16 +122,14 @@ const useGSCData = (): UseGSCDataReturn => {
 	const queryClient = useQueryClient();
 	const [ isConnecting, setIsConnecting ] = useState( false );
 	const [ error, setError ] = useState<string | null>( null );
+	const [ serviceAccountError, setServiceAccountError ] = useState<string | null>( null );
 	const pollTimer = useRef<ReturnType<typeof setTimeout> | null>( null );
 	const popupRef = useRef<Window | null>( null );
 
 	const { data, isFetching } = useQuery<GSCStatusResponse>({
 		queryKey: [ 'gscStatus' ],
 		queryFn: () => getAction( 'get_gsc_status' ),
-		placeholderData: (): GSCStatusResponse => ({
-			status: ( window as any ).burst_settings?.gsc_status ?? 'disconnected', // eslint-disable-line @typescript-eslint/no-explicit-any
-			reconnect_reason: ( window as any ).burst_settings?.gsc_reconnect_reason ?? '' // eslint-disable-line @typescript-eslint/no-explicit-any
-		}),
+		placeholderData: getInitialGSCStatus,
 
 		// Keep polling while the server is still resolving which property matches
 		// this site, so the dashboard block flips to data/notice once it settles.
@@ -114,6 +142,7 @@ const useGSCData = (): UseGSCDataReturn => {
 	});
 
 	const status: GSCStatus = data?.status ?? 'disconnected';
+	const connectMethod: GSCConnectMethod = data?.connect_method ?? 'none';
 	const reconnectReason: string = data?.reconnect_reason ?? '';
 	const property: string = data?.property ?? '';
 	const propertyStatus: GSCPropertyStatus | null = data?.property_status ?? null;
@@ -224,12 +253,35 @@ const useGSCData = (): UseGSCDataReturn => {
 		});
 	}, [ queryClient, stopPolling ]);
 
+	const { mutateAsync: saveServiceAccountMutate, isPending: isSavingServiceAccount } = useMutation({
+		mutationFn: submitServiceAccountCredentials
+	});
+
+	const connectServiceAccount = useCallback(
+		async( credentialsJson: string ): Promise<boolean> => {
+			setServiceAccountError( null );
+			const outcome = await saveServiceAccountMutate( credentialsJson );
+			if ( outcome.connected ) {
+				void queryClient.invalidateQueries({ queryKey: [ 'gscStatus' ] });
+				toast.success( __( 'Google Search Console connected.', 'burst-statistics' ) );
+				return true;
+			}
+			setServiceAccountError( outcome.message || null );
+			return false;
+		},
+		[ queryClient, saveServiceAccountMutate ]
+	);
+
+	const clearServiceAccountError = useCallback( () => {
+		setServiceAccountError( null );
+	}, []);
+
 	const { mutate: disconnectMutate, isPending: isDisconnecting } = useMutation({
 		mutationFn: async( revoke: boolean ) => doAction( 'gsc_disconnect', revoke ? { revoke: true } : {}),
 		onSuccess: ( response ) => {
 			const res = response as GSCDisconnectResponse | undefined;
 			if ( res && 'disconnected' === res.status ) {
-				queryClient.setQueryData([ 'gscStatus' ], { status: 'disconnected' });
+				queryClient.setQueryData([ 'gscStatus' ], { status: 'disconnected', connect_method: 'none' });
 				toast.success(
 					res.revoked ?
 						__( 'Google Search Console access revoked for all sites.', 'burst-statistics' ) :
@@ -253,6 +305,7 @@ const useGSCData = (): UseGSCDataReturn => {
 
 	return {
 		status,
+		connectMethod,
 		reconnectReason,
 		property,
 		propertyStatus,
@@ -260,9 +313,13 @@ const useGSCData = (): UseGSCDataReturn => {
 		retryAt,
 		isFetching,
 		isConnecting,
+		isSavingServiceAccount,
 		isDisconnecting,
 		error,
+		serviceAccountError,
 		connect,
+		connectServiceAccount,
+		clearServiceAccountError,
 		cancelConnect,
 		disconnect: ( revoke = false ) => disconnectMutate( revoke )
 	};
@@ -270,4 +327,4 @@ const useGSCData = (): UseGSCDataReturn => {
 
 export default useGSCData;
 
-export type { GSCStatus, GSCPropertyStatus, UseGSCDataReturn };
+export type { GSCStatus, GSCPropertyStatus, GSCConnectMethod, UseGSCDataReturn };

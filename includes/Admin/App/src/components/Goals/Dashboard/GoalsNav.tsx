@@ -48,7 +48,7 @@ const GoalsNav = (): JSX.Element => {
 	const hasGoals = 0 < goals.length;
 
 	return (
-		<Block>
+		<Block feedbackId="goals_nav">
 			<BlockHeading
 				title={__( 'Goals', 'burst-statistics' )}
 				isLoading={isLoading}

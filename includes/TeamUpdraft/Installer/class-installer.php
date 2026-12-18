@@ -1,7 +1,7 @@
 <?php
 namespace Burst\TeamUpdraft\Installer;
 
-use Burst\Admin\Abilities_Api\Abilities_Api;
+use Burst\Admin\AI\Ai_Client;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -219,7 +219,7 @@ class Installer {
 		}
 
 		if ( 'ai_provider' === $condition_type && true === $condition_value ) {
-			$ai_availability = Abilities_Api::get_ai_client_availability();
+			$ai_availability = Ai_Client::get_availability();
 			return ! empty( $ai_availability['ai_provider_active'] );
 		}
 

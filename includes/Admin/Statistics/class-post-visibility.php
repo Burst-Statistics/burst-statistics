@@ -91,10 +91,35 @@ class Post_Visibility {
 	private static array $hidden_pages = [];
 
 	/**
+	 * Per-request memo of is_public_page_path(), per blog and path.
+	 *
+	 * @var array<int, array<string, bool>>
+	 */
+	private static array $public_paths = [];
+
+	/**
+	 * Whether this instance leaves out non-public posts whoever the request is for.
+	 */
+	private bool $is_public_only = false;
+
+	/**
 	 * Create an instance.
 	 */
 	public static function create(): self {
 		return new self();
+	}
+
+	/**
+	 * Create an instance that leaves out non-public posts for any request,
+	 * and whose filter_rows() keeps only bare paths of the home page and of
+	 * publicly viewable posts. For data that leaves the site, such as a
+	 * prompt to an external AI provider, where the current user's access
+	 * says nothing about the recipient.
+	 */
+	public static function create_public_only(): self {
+		$visibility                 = new self();
+		$visibility->is_public_only = true;
+		return $visibility;
 	}
 
 	/**
@@ -103,14 +128,16 @@ class Post_Visibility {
 	 */
 	public static function flush(): void {
 		self::$hidden_pages = [];
+		self::$public_paths = [];
 	}
 
 	/**
 	 * Whether lists leave out posts that are not publicly viewable for the
-	 * current request: a share link viewer.
+	 * current request: a share link viewer, or an instance made with
+	 * create_public_only().
 	 */
 	public function is_restricted(): bool {
-		return self::is_shareable_link_viewer();
+		return $this->is_public_only || self::is_shareable_link_viewer();
 	}
 
 	/**
@@ -232,8 +259,15 @@ class Post_Visibility {
 	 * @return array<int, array<string, mixed>|object> The rows that stay, reindexed.
 	 */
 	public function filter_rows( array $rows, string $key = 'page_url' ): array {
-		if ( empty( $rows ) || ! $this->is_restricted() || ! $this->page_ids_identify_posts() ) {
+		if ( empty( $rows ) || ! $this->is_restricted() ) {
 			return $rows;
+		}
+
+		// With network-wide tracking no row can be tied to a post of this site.
+		// A share link keeps the rows (a documented limit); data that leaves the
+		// site gets none, since no row can be confirmed to be public.
+		if ( ! $this->page_ids_identify_posts() ) {
+			return $this->is_public_only ? [] : $rows;
 		}
 
 		$hidden_urls = array_flip( array_map( [ $this, 'fold' ], $this->get_hidden_pages()['urls'] ) );
@@ -251,7 +285,66 @@ class Post_Visibility {
 			unset( $rows[ $index ] );
 		}
 
+		// Data that leaves the site keeps only what is known to be public: the
+		// checks above drop known non-public pages, but an imported or
+		// unmatched url would pass them with its query string.
+		if ( $this->is_public_only ) {
+			foreach ( $rows as $index => $row ) {
+				if ( ! $this->is_public_page_path( $paths[ $index ] ) ) {
+					unset( $rows[ $index ] );
+				}
+			}
+		}
+
 		return array_values( $rows );
+	}
+
+	/**
+	 * Whether a url is a bare path of this site's home page or of a publicly
+	 * viewable post. A path with a query string, fragment, host or anything
+	 * outside printable ASCII is refused, as is a path no post owns (an
+	 * archive, a search, a removed page), since nothing confirms it is public.
+	 * Memoized per path for the request.
+	 *
+	 * @param string $path Url path.
+	 * @return bool Whether the path may leave the site.
+	 */
+	private function is_public_page_path( string $path ): bool {
+		$blog_id = get_current_blog_id();
+		if ( isset( self::$public_paths[ $blog_id ][ $path ] ) ) {
+			return self::$public_paths[ $blog_id ][ $path ];
+		}
+
+		$is_bare_path = 1 === preg_match( '#^/(?!/)[\x21-\x7E]*$#', $path ) && false === strpbrk( $path, '?#' );
+		$post_id      = $is_bare_path ? url_to_postid( $this->get_home_origin() . $path ) : 0;
+		$home_path    = trim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
+		$is_home      = $is_bare_path && trim( $path, '/' ) === $home_path;
+
+		if ( $post_id > 0 ) {
+			$post      = get_post( $post_id );
+			$is_public = $post instanceof \WP_Post
+				&& ! in_array( $post->post_type, self::POST_TYPES_WITHOUT_URL, true )
+				&& in_array( $post->post_status, $this->get_publicly_viewable_post_statuses(), true );
+		} else {
+			// The home page of a site that lists its latest posts has no post.
+			$is_public = $is_home;
+		}
+
+		self::$public_paths[ $blog_id ][ $path ] = $is_public;
+		return $is_public;
+	}
+
+	/**
+	 * The scheme, host and port of the home url, to turn a tracked path into
+	 * a url that url_to_postid() accepts.
+	 *
+	 * @return string Origin such as https://example.com:8080, without a trailing slash.
+	 */
+	private function get_home_origin(): string {
+		$home = wp_parse_url( home_url() );
+		$port = isset( $home['port'] ) ? ':' . $home['port'] : '';
+
+		return ( $home['scheme'] ?? 'http' ) . '://' . ( $home['host'] ?? '' ) . $port;
 	}
 
 	/**

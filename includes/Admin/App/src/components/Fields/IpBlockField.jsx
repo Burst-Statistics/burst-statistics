@@ -6,17 +6,7 @@ import {
 	renderWrappedField
 } from '@/components/Fields/fieldHelpers';
 import { __ } from '@wordpress/i18n';
-
-const parseIPList = ( value ) => {
-	const normalized = ( value || '' )
-		.replace( /\r\n/g, '\n' )
-		.replace( /\r/g, '\n' );
-	const list = normalized
-		.split( '\n' )
-		.map( ( line ) => line.trim() )
-		.filter( ( line ) => '' !== line );
-	return { normalized, list };
-};
+import { appendUniqueLine, hasLine } from '@/utils/lineList';
 
 /**
  * IpBlockField component
@@ -49,46 +39,12 @@ const IpBlockField = forwardRef(
 				return;
 			}
 
-			const { normalized: normalizedValue, list: ipList } = parseIPList( value );
-
-			// Add IP to the list
-			let updatedIPList;
-
-			if ( 0 === ipList.length ) {
-
-				// If list is empty, just add the IP
-				updatedIPList = ip;
-			} else {
-
-				// Properly append the new IP with a newline
-				if ( '' === normalizedValue.trim() ) {
-
-					// If empty or just whitespace
-					updatedIPList = ip;
-				} else if ( normalizedValue.endsWith( '\n' ) ) {
-
-					// If already ends with newline
-					updatedIPList = normalizedValue + ip;
-				} else {
-
-					// Add a newline then the IP
-					updatedIPList = normalizedValue + '\n' + ip;
-				}
-			}
-
-			field.onChange( updatedIPList );
+			field.onChange( appendUniqueLine( value, ip ) );
 		};
 
 		// Check if the "Add current IP" button should be disabled
-		// Compare with normalized IPs to avoid false negatives due to whitespace
-		const ipExists = () => {
-			if ( ! ip ) {
-				return true;
-			}
-
-			const { list: ipList } = parseIPList( value );
-			return ipList.includes( ip );
-		};
+		// Compare with normalized lines to avoid false negatives due to whitespace
+		const ipExists = () => ! ip || hasLine( value, ip );
 
 		return renderWrappedField({
 			wrapperProps,

@@ -15,6 +15,8 @@ defined( 'ABSPATH' ) || die();
  */
 class Token_Store {
 	use Helper;
+	use Credential_Crypto;
+	use Credential_Option;
 
 	/**
 	 * Option holding the encrypted token set. Autoload is off.
@@ -22,9 +24,33 @@ class Token_Store {
 	private const OPTION = 'burst_gsc_tokens';
 
 	/**
-	 * Guards the weak-key fallback warning so it logs at most once per request.
+	 * Service account credential source fallback.
 	 */
-	private static bool $key_fallback_warned = false;
+	private ?Service_Account_Store $service_account = null;
+
+	/**
+	 * Lazily return the service account credential store.
+	 */
+	private function service_account(): Service_Account_Store {
+		if ( null === $this->service_account ) {
+			$this->service_account = new Service_Account_Store();
+		}
+		return $this->service_account;
+	}
+
+	/**
+	 * Active Search Console connection method, or 'none' when disconnected.
+	 *
+	 * @return string One of: oauth, service_account, none.
+	 */
+	public function connect_method(): string {
+		if ( $this->service_account()->has_credentials() ) {
+			return 'service_account';
+		}
+
+		$data = $this->raw();
+		return ! empty( $data['refresh_token'] ) ? 'oauth' : 'none';
+	}
 
 	/**
 	 * Exchange an authorization code for a token set (PKCE flow).
@@ -45,7 +71,13 @@ class Token_Store {
 			return false;
 		}
 
-		return $this->store( $response );
+		if ( ! $this->store( $response ) ) {
+			return false;
+		}
+
+		// Replace any earlier service account credential so only one source is active.
+		$this->service_account()->delete();
+		return true;
 	}
 
 	/**
@@ -53,6 +85,10 @@ class Token_Store {
 	 * Returns null when disconnected or when a reconnect is required.
 	 */
 	public function get_access_token(): ?string {
+		if ( $this->service_account()->has_credentials() ) {
+			return $this->service_account()->get_access_token();
+		}
+
 		$data = $this->raw();
 		if ( empty( $data['refresh_token'] ) || ! empty( $data['needs_reconnect'] ) ) {
 			return null;
@@ -79,6 +115,10 @@ class Token_Store {
 	 * a refresh grant returns none. A dead refresh token flags a reconnect.
 	 */
 	public function refresh(): bool {
+		if ( $this->service_account()->has_credentials() ) {
+			return $this->service_account()->refresh();
+		}
+
 		$refresh = $this->get_refresh_token();
 		if ( '' === $refresh ) {
 			$this->flag_needs_reconnect();
@@ -116,7 +156,22 @@ class Token_Store {
 	}
 
 	/**
-	 * Revoke the stored refresh token at Google.
+	 * Revoke the stored OAuth grant at Google for the active connection.
+	 *
+	 * A service account connection has no grant to revoke, so it reports success.
+	 *
+	 * @return bool True when nothing needed revoking or the revoke succeeded.
+	 */
+	public function revoke(): bool {
+		if ( $this->service_account()->has_credentials() ) {
+			return true;
+		}
+
+		return $this->revoke_oauth();
+	}
+
+	/**
+	 * Revoke the stored OAuth refresh token at Google.
 	 *
 	 * Google grants are scoped per Google account and OAuth client, so calling
 	 * this revokes access for every site sharing the same Google account.
@@ -125,7 +180,7 @@ class Token_Store {
 	 *              or absent locally; false on a transient failure, or when a
 	 *              token is stored but can no longer be decrypted.
 	 */
-	public function revoke(): bool {
+	private function revoke_oauth(): bool {
 		$data = $this->raw();
 		if ( empty( $data['refresh_token'] ) ) {
 			return true;
@@ -149,7 +204,7 @@ class Token_Store {
 			$endpoint,
 			$args
 		);
-		$this->log_remote_result(
+		( new Diagnostic_Logs() )->add_remote_result(
 			'oauth.revoke',
 			$response,
 			[
@@ -183,26 +238,23 @@ class Token_Store {
 	}
 
 	/**
-	 * Delete the stored token set.
+	 * Delete stored credentials (both OAuth tokens and service account JSON).
+	 *
+	 * @return bool True when no credentials remain stored; false on DB failure.
+	 */
+	public function delete(): bool {
+		$service_account_deleted = $this->service_account()->delete();
+		$oauth_deleted           = $this->delete_oauth_only();
+		return $service_account_deleted && $oauth_deleted;
+	}
+
+	/**
+	 * Delete only the stored OAuth token set.
 	 *
 	 * @return bool True if the token option was deleted or already absent; false on DB failure.
 	 */
-	public function delete(): bool {
-		if ( false === get_option( self::OPTION ) ) {
-			return true;
-		}
-		$deleted = delete_option( self::OPTION );
-		if ( ! $deleted ) {
-			// WordPress core adds the option to `notoptions` before checking $wpdb->delete(),
-			// so undo that cache entry when the DB delete fails to keep get_option() accurate.
-			$notoptions = wp_cache_get( 'notoptions', 'options' );
-			if ( is_array( $notoptions ) && isset( $notoptions[ self::OPTION ] ) ) {
-				unset( $notoptions[ self::OPTION ] );
-				wp_cache_set( 'notoptions', $notoptions, 'options' );
-			}
-			wp_cache_delete( self::OPTION, 'options' );
-		}
-		return $deleted;
+	public function delete_oauth_only(): bool {
+		return $this->delete_credential_option( self::OPTION );
 	}
 
 	/**
@@ -211,6 +263,10 @@ class Token_Store {
 	 * @return string One of: connected, disconnected, needs-reconnect.
 	 */
 	public function status(): string {
+		if ( $this->service_account()->has_credentials() ) {
+			return $this->service_account()->status();
+		}
+
 		$data = $this->raw();
 		if ( empty( $data['refresh_token'] ) ) {
 			return 'disconnected';
@@ -222,6 +278,10 @@ class Token_Store {
 	 * Reason the connection requires a reconnect (e.g. invalid_grant), or '' when none is stored.
 	 */
 	public function reconnect_reason(): string {
+		if ( $this->service_account()->has_credentials() ) {
+			return '';
+		}
+
 		$data = $this->raw();
 		if ( empty( $data['refresh_token'] ) || empty( $data['needs_reconnect'] ) ) {
 			return '';
@@ -353,7 +413,7 @@ class Token_Store {
 		if ( is_wp_error( $response ) ) {
 			// Network-level message only; never the request/response body.
 			self::error_log( 'GSC token request failed: ' . $response->get_error_message() );
-			$this->log_remote_result( 'oauth.token', $response, $context );
+			( new Diagnostic_Logs() )->add_remote_result( 'oauth.token', $response, $context );
 			return null;
 		}
 
@@ -362,7 +422,7 @@ class Token_Store {
 		if ( ! is_array( $decoded ) ) {
 			$decoded = [];
 		}
-		$this->log_remote_result( 'oauth.token', $response, $context );
+		( new Diagnostic_Logs() )->add_remote_result( 'oauth.token', $response, $context );
 
 		if ( 200 === $code ) {
 			return $decoded;
@@ -375,111 +435,5 @@ class Token_Store {
 
 		self::error_log( 'GSC token request returned HTTP ' . $code );
 		return null;
-	}
-
-	/**
-	 * Store the OAuth request outcome without recording its request or response
-	 * body. Diagnostics retain only operational metadata and error codes.
-	 *
-	 * @param string          $event    Event name.
-	 * @param \WP_Error|array $response The wp_remote_* result.
-	 * @param array           $context  Request context.
-	 */
-	private function log_remote_result( string $event, \WP_Error|array $response, array $context ): void {
-		if ( is_wp_error( $response ) ) {
-			( new Diagnostic_Logs() )->add(
-				$event,
-				'error',
-				'OAuth request failed before receiving a response.',
-				array_merge(
-					$context,
-					[
-						'wp_error' => [
-							'code'    => $response->get_error_code(),
-							'message' => $response->get_error_message(),
-						],
-					]
-				)
-			);
-			return;
-		}
-
-		$raw     = wp_remote_retrieve_body( $response );
-		$decoded = json_decode( $raw, true );
-		( new Diagnostic_Logs() )->add(
-			$event,
-			200 === (int) wp_remote_retrieve_response_code( $response ) ? 'success' : 'error',
-			'OAuth request completed.',
-			array_merge(
-				$context,
-				[
-					'response' => [
-						'http_status' => (int) wp_remote_retrieve_response_code( $response ),
-						'body_bytes'  => strlen( $raw ),
-						'error_code'  => is_scalar( $decoded['error'] ?? null ) ? sanitize_key( (string) $decoded['error'] ) : '',
-					],
-				]
-			)
-		);
-	}
-
-	/**
-	 * Encrypt a value with libsodium (authenticated). Output is base64( nonce . cipher ).
-	 * Returns '' when the CSPRNG or libsodium fails, so the caller can fail closed.
-	 */
-	private function encrypt( string $plaintext ): string {
-		try {
-			$nonce  = random_bytes( SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
-			$cipher = sodium_crypto_secretbox( $plaintext, $nonce, $this->key() );
-			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- Encodes encrypted token bytes for storage, not obfuscation.
-			return base64_encode( $nonce . $cipher );
-		} catch ( \Exception $e ) {
-			self::error_log( 'GSC: token encryption failed: ' . $e->getMessage() );
-			return '';
-		}
-	}
-
-	/**
-	 * Decrypt a value produced by encrypt(). Returns '' on any failure, which
-	 * fails closed to a reconnect rather than throwing.
-	 */
-	private function decrypt( string $encoded ): string {
-		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Decodes stored ciphertext, not obfuscation.
-		$decoded = base64_decode( $encoded, true );
-		if ( false === $decoded || strlen( $decoded ) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ) {
-			return '';
-		}
-		try {
-			$nonce  = substr( $decoded, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
-			$cipher = substr( $decoded, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
-			$plain  = sodium_crypto_secretbox_open( $cipher, $nonce, $this->key() );
-			return false === $plain ? '' : $plain;
-		} catch ( \Exception ) {
-			return '';
-		}
-	}
-
-	/**
-	 * Derive the 32-byte encryption key from a secret kept outside the database
-	 * where possible: a dedicated constant, else WordPress' AUTH_KEY (a wp-config
-	 * constant on standard installs), else the auth salt as a last resort.
-	 *
-	 * @throws \SodiumException Throws SodiumException from sodium_crypto_generichash function.
-	 */
-	private function key(): string {
-		if ( defined( 'BURST_GSC_ENCRYPTION_KEY' ) && '' !== (string) BURST_GSC_ENCRYPTION_KEY ) {
-			$material = (string) BURST_GSC_ENCRYPTION_KEY;
-		} elseif ( defined( 'AUTH_KEY' ) && '' !== (string) AUTH_KEY ) {
-			$material = AUTH_KEY;
-		} else {
-			// wp_salt() persists its salt in the database, so it is weaker against a
-			// DB compromise than a wp-config constant. Warn once and fall back.
-			if ( ! self::$key_fallback_warned ) {
-				self::$key_fallback_warned = true;
-				self::error_log( 'GSC: AUTH_KEY is not defined; falling back to wp_salt for token encryption, which is weaker against a database compromise. Define AUTH_KEY or BURST_GSC_ENCRYPTION_KEY in wp-config.php.' );
-			}
-			$material = wp_salt( 'auth' );
-		}
-		return sodium_crypto_generichash( $material, '', SODIUM_CRYPTO_SECRETBOX_KEYBYTES );
 	}
 }

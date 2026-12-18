@@ -28,7 +28,7 @@ const PageWeightBlock = memo( ({ className = '' }: PageWeightBlockProps ) => {
 	const measuring = isMeasuring( data );
 
 	return (
-		<Block className={className}>
+		<Block feedbackId="page_weight" className={className}>
 			{ /* While measuring there are no figures, so every item in the
 				options menu would toggle something that is not on screen, and
 				the fullscreen table would open on an empty list. */ }
