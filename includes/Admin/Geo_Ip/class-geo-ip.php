@@ -1,6 +1,7 @@
 <?php
 namespace Burst\Admin\Geo_Ip;
 
+use Burst\Admin\Filesystem;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Helper;
 
@@ -356,11 +357,12 @@ class Geo_Ip {
 				}
 			}
 
-			global $wp_filesystem;
-
-			if ( ! $wp_filesystem || ! is_a( $wp_filesystem, 'WP_Filesystem_Base' ) ) {
-				require_once ABSPATH . '/wp-admin/includes/file.php';
-				WP_Filesystem();
+			$wp_filesystem = Filesystem::connect();
+			if ( null === $wp_filesystem ) {
+				update_option( 'burst_geo_ip_import_error', __( 'WordPress cannot write files on this server without FTP credentials, so the GeoIP database could not be downloaded.', 'burst-statistics' ), false );
+				$this->record_import_failure();
+				delete_transient( 'burst_importing' );
+				return false;
 			}
 
 			$upload_dir = $this->maxmind_upload_dir();

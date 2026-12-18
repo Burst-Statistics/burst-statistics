@@ -2,6 +2,7 @@
 namespace Burst\Admin\Burst_Wp_Cli;
 
 use Burst\Admin\Admin;
+use Burst\Admin\Filesystem;
 use Burst\Admin\Cron\Job_Runner;
 use Burst\Frontend\Goals\Goal;
 use Burst\Frontend\Tracking\High_Traffic_Buffer;
@@ -267,18 +268,17 @@ class Burst_Wp_Cli {
 		if ( empty( $assoc_args['zip_path'] ) || empty( $assoc_args['extract_to'] ) ) {
 			\WP_CLI::error( 'zip_path and extract_to are required' );
 		}
-		global $wp_filesystem;
-		if ( ! function_exists( 'WP_Filesystem' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
-		}
-
 		$zip_path   = $assoc_args['zip_path'];
 		$extract_to = $assoc_args['extract_to'];
 
 		$zip = new \ZipArchive();
 		if ( $zip->open( $zip_path ) === true ) {
 			if ( ! file_exists( $extract_to ) ) {
-				WP_Filesystem();
+				$wp_filesystem = Filesystem::connect();
+				if ( null === $wp_filesystem ) {
+					$zip->close();
+					\WP_CLI::error( Filesystem::unavailable_message() );
+				}
 				if ( ! $wp_filesystem->is_dir( $extract_to ) ) {
 					$wp_filesystem->mkdir( $extract_to, FS_CHMOD_DIR );
 				}

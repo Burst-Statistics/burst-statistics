@@ -66,15 +66,20 @@ export function TabsTrigger({
 			'data-[active="true"]:bg-green-50',
 			'data-[active="true"]:border-green',
 			'data-[active="true"]:text-green'
+		],
+		orange: [
+			'data-[active="true"]:bg-orange-50',
+			'data-[active="true"]:border-orange-700',
+			'data-[active="true"]:text-orange-800'
 		]
 	} as const;
 
-	const activeVariant = 'green' === activeStyle ? 'green' : 'blue';
+	const activeVariant: keyof typeof activeClassesByVariant = 'green' === activeStyle || 'orange' === activeStyle ? activeStyle : 'blue';
 
 	return (
 		<button
 			className={clsx(
-				'text-base px-4 py-1 transition-colors rounded-sm bg-white focus:outline-hidden text-text-gray-light hover:text-text-gray font-medium border border-transparent',
+				'text-base px-4 py-1 transition-colors rounded-sm bg-transparent focus:outline-hidden text-text-gray-light hover:text-text-gray font-medium border border-transparent',
 				activeClassesByVariant[activeVariant],
 				className
 			)}

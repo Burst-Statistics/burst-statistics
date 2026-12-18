@@ -33,7 +33,7 @@ class Import_Manager {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.7';
+	public const BUILD = '3.7.8';
 
 	/**
 	 * Maximum number of terminal import records to retain in history.

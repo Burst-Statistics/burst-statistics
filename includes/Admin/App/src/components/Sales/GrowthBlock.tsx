@@ -79,7 +79,7 @@ const GrowthBlock = ( props: BlockComponentProps ): JSX.Element => {
 	};
 
 	return (
-		<Block className="row-span-1 @xl:col-span-3 block-growth">
+		<Block feedbackId="sales_growth" className="row-span-1 @xl:col-span-3 block-growth">
 			<BlockHeading { ...blockHeadingProps } />
 
 			<BlockContent>

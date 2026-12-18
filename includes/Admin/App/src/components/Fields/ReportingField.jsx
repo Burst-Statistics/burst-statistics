@@ -134,7 +134,7 @@ const ReportingField = ({ field, fieldState, help, context, ...props }) => {
 			cell: ( row ) => {
 				return (
 					<OverflowTooltip>
-						{ getScheduleLabel( row.scheduled, row.frequency, row.dayOfWeek, row.weekOfMonth ) }
+						{ getScheduleLabel( row.scheduled, row.frequency, row.dayOfWeek, row.weekOfMonth, undefined, row.format ) }
 					</OverflowTooltip>
 				);
 			}

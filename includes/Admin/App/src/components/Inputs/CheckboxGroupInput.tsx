@@ -31,6 +31,9 @@ interface CheckboxGroupInputProps {
 
 	/** A record of options in the format { optionId: optionLabel } */
 	options: Record<string, string>;
+
+	/** Optional helper description shown under each option label */
+	optionDescriptions?: Record<string, string>;
 }
 
 /**
@@ -57,7 +60,8 @@ const CheckboxGroupInput: React.FC<CheckboxGroupInputProps> = ({
 	onChange,
 	required,
 	disabled,
-	options = {}
+	options = {},
+	optionDescriptions
 }) => {
 
 	// state for load-more expansion
@@ -129,42 +133,67 @@ const CheckboxGroupInput: React.FC<CheckboxGroupInputProps> = ({
 		return <>{__( 'No options found', 'burst-statistics' )}</>;
 	}
 
+	const hasDescriptions = Boolean( optionDescriptions && 0 < Object.keys( optionDescriptions ).length );
+
 	return (
-		<div className="flex flex-col gap-2">
+		<div className={clsx( 'flex flex-col', hasDescriptions ? 'gap-3.5' : 'gap-2' )}>
 			{/* fallow-ignore-next-line complexity */}
-			{Object.entries( options ).map( ([ key, optionLabel ], i ) => (
-				<div
-					key={key}
-					className={`${! loadMoreExpanded && i > loadMoreCount - 1 ? 'hidden' : ''} flex items-center`}
-				>
-					<Checkbox.Root
-						className={clsx( 'w-4 h-4 border border-gray-400 rounded shrink-0 disabled:opacity-50', isEnabled( key ) ? 'dark:bg-gray-200' : '' )}
-						id={`${id}_${key}`}
-						checked={isEnabled( key )}
-						aria-label={label}
-						disabled={
-							allDisabled ||
-							( Array.isArray( disabled ) &&
-								( disabled as string[]).includes( key ) )
-						}
-						required={required}
-						onCheckedChange={( checked ) =>
-							handleCheckboxChange( !! checked, key )
-						}
+			{Object.entries( options ).map( ([ key, optionLabel ], i ) => {
+				const description = optionDescriptions?.[key];
+				return (
+					<div
+						key={key}
+						className={clsx(
+							! loadMoreExpanded && i > loadMoreCount - 1 ? 'hidden' : 'flex',
+							hasDescriptions ? 'items-start gap-2.5' : 'items-center'
+						)}
 					>
-						<Checkbox.Indicator className="flex items-center justify-center">
-							<Icon
-								name={indeterminate ? 'indeterminate' : 'check'}
-								size={14}
-								color="black"
-							/>
-						</Checkbox.Indicator>
-					</Checkbox.Root>
-					<label className="ml-2" htmlFor={`${id}_${key}`}>
-						{optionLabel}
-					</label>
-				</div>
-			) )}
+						<Checkbox.Root
+							className={clsx(
+								'w-4 h-4 border border-gray-400 rounded shrink-0 disabled:opacity-50',
+								hasDescriptions && 'mt-0.5',
+								isEnabled( key ) ? 'dark:bg-gray-200' : ''
+							)}
+							id={`${id}_${key}`}
+							checked={isEnabled( key )}
+							aria-label={optionLabel || label}
+							disabled={
+								allDisabled ||
+								( Array.isArray( disabled ) &&
+									( disabled as string[]).includes( key ) )
+							}
+							required={required}
+							onCheckedChange={( checked ) =>
+								handleCheckboxChange( !! checked, key )
+							}
+						>
+							<Checkbox.Indicator className="flex items-center justify-center">
+								<Icon
+									name={indeterminate ? 'indeterminate' : 'check'}
+									size={14}
+									color="black"
+								/>
+							</Checkbox.Indicator>
+						</Checkbox.Root>
+						<div className={hasDescriptions ? 'flex flex-col' : undefined}>
+							<label
+								className={clsx(
+									'cursor-pointer text-text-black',
+									hasDescriptions ? 'font-medium leading-snug' : 'ml-2'
+								)}
+								htmlFor={`${id}_${key}`}
+							>
+								{optionLabel}
+							</label>
+							{description && (
+								<p className="mt-0.5 text-sm text-text-gray leading-relaxed">
+									{description}
+								</p>
+							)}
+						</div>
+					</div>
+				);
+			})}
 			{loadMoreEnabled && ! loadMoreExpanded && (
 				<div className="flex justify-start">
 					<button

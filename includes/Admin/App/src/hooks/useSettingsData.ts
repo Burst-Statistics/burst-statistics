@@ -151,6 +151,17 @@ const useSettingsData = (): UseSettingsDataResult => {
 			onSuccess: async( _data, variables ) => {
 				toast.success( __( 'Settings saved', 'burst-statistics' ) );
 
+				// The menu is localized on page load, and essentials mode adds or
+				// removes the Goals page, so reload for the menu to follow.
+				if (
+					variables &&
+					Object.prototype.hasOwnProperty.call( variables, 'essentials_mode' ) &&
+					Boolean( variables.essentials_mode ) !== Boolean( window.burst_settings?.essentials_mode )
+				) {
+					window.location.reload();
+					return;
+				}
+
 				syncGlobalBurstSettingsFields( variables );
 
 				// Merge saved values into the cache first so integration rows and other

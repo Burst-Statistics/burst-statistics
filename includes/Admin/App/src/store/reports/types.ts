@@ -1,7 +1,7 @@
 import React from 'react';
 import {FilterSearchParams} from '@/config/filterConfig';
 
-export type ReportFormatKey = 'classic' | 'story';
+export type ReportFormatKey = 'classic' | 'story' | 'year_in_review';
 export type FrequencyType = 'daily' | 'weekly' | 'monthly';
 export type DeliveryChannelType = 'email' | 'both';
 

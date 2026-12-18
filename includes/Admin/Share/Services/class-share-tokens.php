@@ -2,6 +2,8 @@
 
 namespace Burst\Admin\Share\Services;
 
+use Burst\Admin\Reports\DomainTypes\Report_Format;
+use Burst\Admin\Reports\Report;
 use Burst\Frontend\Share\Viewer_Lockdown;
 use Burst\Traits\Admin_Helper;
 use Burst\Traits\Save;
@@ -175,17 +177,22 @@ class Share_Tokens {
 	 * @param int $current_time Current Unix time.
 	 */
 	private function ensure_fresh_report_token( int $report_id, int $current_time ): void {
+		$format = ( new Report( $report_id ) )->format;
+		// The year in review link always lasts its fixed term, even when the token
+		// was made with another one: a year in review link never lasts longer.
+		$fixed_duration = Report_Format::YEAR_IN_REVIEW === $format ? self::EXPIRATION_MAP[ Report_Format::share_expiration( $format ) ] : 0;
+
 		// Only a user who may create share links (or cron) adds a new token.
 		$new_token_data = [];
 		if ( $this->user_can_manage() ) {
 			$this->maybe_schedule_rewrite_flush();
 			$burst_scheme   = wp_parse_url( BURST_URL, PHP_URL_SCHEME );
-			$view_url       = set_url_scheme( site_url( '/burst-dashboard/story/' ), $burst_scheme );
-			$new_token_data = $this->build_token_data( '7d', $view_url, [], [], [], $report_id );
+			$view_url       = set_url_scheme( site_url( '/burst-dashboard/' . Report_Format::share_tab( $format ) . '/' ), $burst_scheme );
+			$new_token_data = $this->build_token_data( Report_Format::share_expiration( $format ), $view_url, [], [], [], $report_id );
 		}
 
 		$is_stored = Share_Token_Store::update(
-			static function ( array $tokens ) use ( $report_id, $current_time, $new_token_data ): array {
+			static function ( array $tokens ) use ( $report_id, $current_time, $new_token_data, $fixed_duration ): array {
 				$has_report_token = false;
 				foreach ( $tokens as $key => $token_data ) {
 					// A malformed entry is not a token (readers drop it), so it does not count.
@@ -195,11 +202,12 @@ class Share_Tokens {
 					$has_report_token = true;
 					// 0 never expires, so there is nothing to re-anchor.
 					$expires = $token_data['expires'];
-					if ( 0 === $expires ) {
+					if ( 0 === $expires && 0 === $fixed_duration ) {
 						continue;
 					}
 					$created                   = (int) ( $token_data['created'] ?? 0 );
 					$duration                  = ( $created > 0 && $expires > $created ) ? $expires - $created : self::EXPIRATION_MAP['7d'];
+					$duration                  = 0 < $fixed_duration ? $fixed_duration : $duration;
 					$tokens[ $key ]['created'] = $current_time;
 					$tokens[ $key ]['expires'] = $current_time + $duration;
 				}
@@ -214,6 +222,25 @@ class Share_Tokens {
 		if ( ! $is_stored ) {
 			self::error_log( "Could not refresh the share token of report $report_id: the story link is missing or expires early." );
 		}
+	}
+
+	/**
+	 * A link that shares the year in review, or the link of a year in review
+	 * report, lasts at most 30 days: a longer or unknown expiration becomes 30 days.
+	 *
+	 * @param string   $expiration  The requested expiration key.
+	 * @param string[] $shared_tabs The sanitized shared tabs.
+	 * @param int      $report_id   The report the link belongs to, 0 for none.
+	 * @return string The expiration key to use.
+	 */
+	private static function limit_expiration( string $expiration, array $shared_tabs, int $report_id = 0 ): string {
+		$is_year_in_review_report = 0 < $report_id && Report_Format::YEAR_IN_REVIEW === ( new Report( $report_id ) )->format;
+		if ( ! $is_year_in_review_report && ! in_array( 'year-in-review', $shared_tabs, true ) ) {
+			return $expiration;
+		}
+		// No term in the map is longer than 30 days (YearInReviewShareTest guards
+		// that), so only "never" (0) and an unknown key change.
+		return 0 < ( self::EXPIRATION_MAP[ $expiration ] ?? 0 ) ? $expiration : '30d';
 	}
 
 	/**
@@ -738,6 +765,7 @@ class Share_Tokens {
 			$shared_tabs   = $this->share->sanitize_tabs( $data['shared_tabs'] ?? [] );
 			$initial_state = $this->sanitize_initial_state( $data['initial_state'] ?? [] );
 			$report_id     = (int) ( $data['report_id'] ?? 0 );
+			$expiration    = self::limit_expiration( $expiration, $shared_tabs, $report_id );
 			$token         = $this->generate_token( $expiration, $view_url, $permissions, $shared_tabs, $initial_state, $report_id );
 			$url           = self::build_share_url( $token, $view_url, $report_id );
 			$output        = [

@@ -38,12 +38,8 @@ require_once BASE_PATH . 'wp-load.php';
 
 nocache_headers();
 
-if ( defined( 'BURST_ALLOWED_ORIGINS' ) || defined( 'BURST_HEADLESS_DOMAIN' ) ) {
-	$burst_allowed_origins = defined( 'BURST_ALLOWED_ORIGINS' ) ? explode( ',', BURST_ALLOWED_ORIGINS ) : [];
-
-	if ( defined( 'BURST_HEADLESS_DOMAIN' ) ) {
-		$burst_allowed_origins[] = BURST_HEADLESS_DOMAIN;
-	}
+if ( defined( 'BURST_ALLOWED_ORIGINS' ) ) {
+	$burst_allowed_origins = explode( ',', BURST_ALLOWED_ORIGINS );
 
 	// Strip protocol from all entries, so both 'https://example.com' and 'example.com' are accepted.
 	$burst_allowed_origins = array_map(

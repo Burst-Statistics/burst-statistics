@@ -16,7 +16,8 @@ export type BurstCoreDataType =
 	| 'live-traffic'
 	| 'live-goals'
 	| 'devicestitleandvalue'
-	| 'devicessubtitle';
+	| 'devicessubtitle'
+	| 'year-in-review';
 
 /** Pro / filter handlers (`burst_get_data`). */
 export type BurstProDataType =

@@ -256,6 +256,69 @@ export const getFrontendTourMockData = ( path, method = 'GET', body = {}) => {
 		};
 	}
 
+	// Overview Opportunities (Sales + AI suggestions) and dismiss/snooze mutations during tour
+	if ( 'get_action/opportunities' === cleanPath || 'opportunities' === cleanPath ) {
+		return {
+			request_success: true,
+			data: {
+				opportunities: [
+					{
+						type: 'critical',
+						key: 'abandoned-cart-recovery',
+						source: 'sales',
+						title: __( 'Recover abandoned carts', 'burst-statistics' ),
+						message: __( '22% of carts were abandoned this week.', 'burst-statistics' ),
+						recommendation: __( 'A recovery email could win back part of that revenue.', 'burst-statistics' ),
+						url: null
+					},
+					{
+						type: 'opportunity',
+						key: 'ai_mobile_pricing_dropoff',
+						source: 'ai',
+						title: __( 'Your pricing page loses most mobile visitors', 'burst-statistics' ),
+						message: __( 'Mobile sessions on /pricing exit 68% more often than desktop sessions.', 'burst-statistics' ),
+						recommendation: __( 'Move the plan comparison summary above the fold on smaller screens.', 'burst-statistics' ),
+						url: null
+					},
+					{
+						type: 'recommended',
+						key: 'bundle-repeat-buyers',
+						source: 'sales',
+						title: __( 'Returning customers respond well to bundles', 'burst-statistics' ),
+						message: __( 'Repeat buyers spend 34% more when multi-item packs are offered.', 'burst-statistics' ),
+						recommendation: __( 'Highlight complementary add-ons during checkout.', 'burst-statistics' ),
+						url: null
+					},
+					{
+						type: 'recommended',
+						key: 'ai_top_posts_cta',
+						source: 'ai',
+						title: __( 'Your best-read posts have no call to action', 'burst-statistics' ),
+						message: __( 'Top blog articles drive 41% of organic entrances with very few next-page clicks.', 'burst-statistics' ),
+						recommendation: __( 'Add a clear internal link or product CTA mid-article.', 'burst-statistics' ),
+						url: null
+					}
+				],
+				ai_connected: true,
+				ai_enabled: true,
+				ai_stale: false,
+				generated_at: now - 86400
+			}
+		};
+	}
+
+	if (
+		'POST' === method &&
+		( 'do_action/dismiss_opportunity' === cleanPath || 'do_action/snooze_opportunity' === cleanPath )
+	) {
+		return {
+			request_success: true,
+			data: {
+				success: true
+			}
+		};
+	}
+
 	// Filter options for datatables and dashboard filtering during tour
 	if ( 'get_action/get_filter_options' === cleanPath || 'get_filter_options' === cleanPath ) {
 		const dataType = query.get( 'data_type' ) || 'pages';

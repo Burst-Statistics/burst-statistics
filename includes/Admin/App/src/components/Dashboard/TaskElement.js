@@ -60,7 +60,7 @@ const TaskElement = ( props ) => {
 						__( 'Get 3 months free!', 'burst-statistics' )}
 					{'offer' !== task.icon &&
 						'sale' !== task.icon &&
-						__( 'More info', 'burst-statistics' )}
+						( task.url_label || __( 'More info', 'burst-statistics' ) )}
 				</a>
 			)}
 			{task.fix && (

@@ -27,7 +27,7 @@ const ConnectedSearchConsoleBlock = ({ propertyStatus, siteUrl }: ConnectedSearc
 		__( 'Checking your Google Search Console properties…', 'burst-statistics' );
 
 	return (
-		<Block className='row-span-2 overflow-hidden @xl:col-span-6'>
+		<Block feedbackId="search_console" className='row-span-2 overflow-hidden @xl:col-span-6'>
 			<BlockHeading title={ __( 'Google Searches', 'burst-statistics' ) } />
 
 			<BlockContent className='flex-col items-center justify-center flex'>
@@ -40,9 +40,11 @@ const ConnectedSearchConsoleBlock = ({ propertyStatus, siteUrl }: ConnectedSearc
 /**
  * Top Google Search Console queries for the auto-matched property.
  *
- * The block is always visible so the feature stays discoverable. When the
- * integration is not connected it shows an activation overlay pointing to the
- * Search Console settings tab (where the toggle and connect flow live). Once
+ * The Sources page hides the block while the integration's toggle is off and
+ * lists it in its turned-off features row instead. When the toggle is on but
+ * the integration is not connected, or for viewers, who can't see the toggle,
+ * it shows an activation overlay pointing to the Search Console settings tab
+ * (where the toggle and connect flow live). Once
  * connected it shows the queries table for the property containing home_url(), a
  * notice when no property matches this site's URL, or a brief checking state
  * while the match resolves.

@@ -130,6 +130,10 @@ class Tasks {
 	 */
 	public function dismiss_task( string $task_id, bool $user_action = true ): void {
 		$current_tasks = Admin_Options::get( Admin_Option_Category::TASKS, 'active', [] );
+		if ( $user_action ) {
+			// Fires for every user dismissal, also of a notice that is shown outside the active task list (settings banners).
+			do_action( 'burst_user_dismissed_task', $task_id );
+		}
 		if ( in_array( sanitize_title( $task_id ), $current_tasks, true ) ) {
 			do_action( 'burst_dismiss_task', $task_id );
 			$current_tasks = array_diff( $current_tasks, [ $task_id ] );
@@ -191,7 +195,8 @@ class Tasks {
 	 * Don't call directly. Use the schedule_task_validation function
 	 */
 	public function validate_tasks(): void {
-		$tasks = $this->get_raw_tasks();
+		$this->tasks = [];
+		$tasks       = $this->get_raw_tasks();
 		foreach ( $tasks as $task ) {
 			if ( isset( $task['condition']['type'] ) && $task['condition']['type'] === 'serverside' ) {
 				if ( isset( $task['condition']['constant'] ) ) {

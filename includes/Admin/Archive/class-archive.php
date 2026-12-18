@@ -23,7 +23,7 @@ class Archive {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.7';
+	public const BUILD = '3.7.8';
 
 	protected int $archive_after_months;
 	protected string $archive_option = '';

@@ -8,6 +8,7 @@ import { User } from 'lucide-react';
 import HelpTooltip from '@/components/Common/HelpTooltip';
 import { listSlideAnimation } from './listAnimations';
 import { safeDecodeURI } from '@/utils/lib';
+import { truncateMiddle } from '@/utils/formatting';
 import { OverflowTooltip } from '@/components/Common/OverflowTooltip';
 
 /**
@@ -358,8 +359,8 @@ const LiveTraffic = () => {
 										checkout={traffic.checkout}
 									/>
 
-									<span className="font-medium text-text-black break-all shrink-0">
-										{traffic.page_url}
+									<span className="font-medium text-text-black break-all shrink-0" title={ safeDecodeURI( traffic.page_url ) }>
+										{ truncateMiddle( safeDecodeURI( traffic.page_url ), 24 ) }
 									</span>
 
 									{

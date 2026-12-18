@@ -803,6 +803,11 @@ class Report {
 	 * @return int|null The scheduled send timestamp or null when the report has no usable schedule.
 	 */
 	private function get_next_send_timestamp(): ?int {
+		// The year in review goes out when the story is ready, not on a schedule,
+		// so it never has a due moment it could miss.
+		if ( Report_Format::YEAR_IN_REVIEW === $this->format ) {
+			return null;
+		}
 		return $this->get_last_due_occurrence( time() );
 	}
 

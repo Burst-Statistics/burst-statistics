@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { Link, useLocation } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import clsx from 'clsx';
 import { __ } from '@wordpress/i18n';
 import { useAttachmentUrl } from '@/hooks/useAttachmentUrl';
@@ -35,8 +35,9 @@ const LOGO_CLASS = 'h-11 w-auto px-0 py-2';
  */
 // fallow-ignore-next-line complexity
 const Header = () => {
-	const location = useLocation();
-	const isStory = '/story' === location.pathname;
+
+	// The store matches the story link with or without its trailing slash.
+	const isStory = useShareableLinkStore( ( state ) => state.isStoryView );
 	const isShareableLinkViewer = useShareableLinkStore( ( state ) => state.isShareableLinkViewer );
 	const tourActive = useTourStore( ( state ) => state.tourActive );
 	const { isLicenseValidFor, isPro, isTrial } = useLicenseData();

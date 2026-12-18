@@ -95,7 +95,7 @@ const GoalHeader = ({ goal }: GoalHeaderProps ): JSX.Element => {
 	const numbers = useMemo( () => getGoalNumbers( overview, goals, goal ), [ overview, goals, goal ]);
 
 	return (
-		<Block data-tour="goal-header">
+		<Block feedbackId="goal_header" data-tour="goal-header">
 			<BlockHeading
 				title={<GoalHeaderTitle goal={goal} />}
 				isLoading={isFetching}

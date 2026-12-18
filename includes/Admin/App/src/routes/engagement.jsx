@@ -8,7 +8,8 @@ import { FormsBlock } from '@/components/Forms';
 import { ReadingEngagementBlock } from '@/components/ReadingEngagement';
 import { EventsBlock } from '@/components/Events';
 import { PageWeightBlock } from '@/components/PageWeight';
-import { useIsFeatureEnabled } from '@/hooks/useIsFeatureEnabled';
+import { useTurnedOffFeatures } from '@/hooks/useTurnedOffFeatures';
+import TurnedOffFeaturesRow from '@/components/Common/TurnedOffFeaturesRow';
 
 export const Route = createFileRoute( '/engagement' )({
 
@@ -22,24 +23,26 @@ export const Route = createFileRoute( '/engagement' )({
 });
 
 function Engagement() {
-	const isCo2Enabled = useIsFeatureEnabled( 'co2' );
+	const turnedOff = useTurnedOffFeatures([ 'outgoing_links', 'custom_events', 'co2' ]);
 
 	return (
 		<>
 			<PageHeader />
-			<OutgoingLinksBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" />
+			{ ! turnedOff.includes( 'outgoing_links' ) && <OutgoingLinksBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" /> }
 
-			<EventsBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" />
+			{ ! turnedOff.includes( 'custom_events' ) && <EventsBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" /> }
 
 			<ReadingEngagementBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" />
 
 			<FormsBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" />
 
-			{ isCo2Enabled && <PageWeightBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" /> }
+			{ ! turnedOff.includes( 'co2' ) && <PageWeightBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" /> }
 
 			<SearchTermsBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" />
 
 			<NotFoundPagesBlock className="row-span-1 @lg:col-span-6 @xl:col-span-4" />
+
+			<TurnedOffFeaturesRow features={ turnedOff } />
 		</>
 	);
 }

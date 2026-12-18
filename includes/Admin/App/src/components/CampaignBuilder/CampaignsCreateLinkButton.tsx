@@ -1,7 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { __ } from '@wordpress/i18n';
-import { Link2 } from 'lucide-react';
+import { Link2, Plus } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
 	calculateAnchoredCoords,
@@ -84,10 +84,12 @@ function usePopoverListeners(
 }
 
 /**
- * Header CTA button on the Campaigns datatable block to open the Campaign URL Builder popover.
+ * Icon button next to the Campaigns block title that opens the Campaign URL Builder popover.
+ *
+ * It is an icon, not a labelled button, so the header keeps the same controls on the right as every other datatable.
  *
  * @param {CampaignsCreateLinkButtonProps} props - Component props.
- * @return {JSX.Element} Create link button and portaled popover.
+ * @return {JSX.Element} Create link icon button and portaled popover.
  */
 const CampaignsCreateLinkButton: React.FC<CampaignsCreateLinkButtonProps> = ({
 	activeCampaignFilter = '',
@@ -105,7 +107,9 @@ const CampaignsCreateLinkButton: React.FC<CampaignsCreateLinkButtonProps> = ({
 		if ( ! btn ) {
 			return;
 		}
-		const next = calculateAnchoredCoords( btn, 'right', positionConfig.mode );
+
+		// The trigger sits at the left of the block header, so the popover opens towards the block, with its caret on the icon.
+		const next = calculateAnchoredCoords( btn, 'center', positionConfig.mode );
 		setCoords( ( prev ) => reuseIfUnchangedCoords( prev, next ) );
 	}, [ positionConfig.mode ]);
 
@@ -126,6 +130,7 @@ const CampaignsCreateLinkButton: React.FC<CampaignsCreateLinkButtonProps> = ({
 	const homeUrl = resolveSiteHomeBase();
 	const defaultPageUrl = resolveSiteHomePathname();
 	const initialCampaign = resolveSingleCampaignPrefill( activeCampaignFilter );
+	const label = __( 'Create campaign link', 'burst-statistics' );
 
 	return (
 		<>
@@ -134,10 +139,15 @@ const CampaignsCreateLinkButton: React.FC<CampaignsCreateLinkButtonProps> = ({
 				type="button"
 				onClick={ handleToggle }
 				aria-expanded={ isOpen }
-				className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-primary bg-white px-3 text-sm font-semibold text-green-800 transition-colors hover:bg-green-50 focus:outline-none focus:ring-2 focus:ring-primary/40"
+				aria-label={ label }
+				title={ label }
+				className="inline-flex cursor-pointer items-center justify-center rounded-md p-1.5 text-green-800 transition-colors hover:bg-green-50 focus:outline-none focus:ring-2 focus:ring-primary/40"
 			>
-				<Link2 size={ 14 } />
-				<span>{ __( 'Create link', 'burst-statistics' ) }</span>
+				{ /* The plus sets it apart from the copy-link icon in the table rows. */ }
+				<span className="relative inline-flex" aria-hidden="true">
+					<Link2 size={ 14 } />
+					<Plus size={ 8 } strokeWidth={ 3.5 } className="absolute -bottom-1 -right-1 rounded-full bg-white" />
+				</span>
 			</button>
 
 			{ isOpen && 'undefined' !== typeof document && createPortal(

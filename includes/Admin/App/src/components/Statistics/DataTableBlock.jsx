@@ -15,6 +15,7 @@ import SourceReferrersRow from './SourceReferrersRow';
 import EventPropertiesRow from './EventPropertiesRow';
 import { Block } from '@/components/Blocks/Block';
 import { BlockHeading } from '@/components/Blocks/BlockHeading';
+import { ExpandTableButton } from '@/components/Blocks/ExpandTableButton';
 import { BlockContent } from '@/components/Blocks/BlockContent';
 import { BlockFooter } from '@/components/Blocks/BlockFooter';
 import useSettingsData from '@/hooks/useSettingsData';
@@ -460,26 +461,26 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 				[ 'source', 'source_category', 'visitors', 'bounce_rate', ...( shouldLoadEcommerce ? [ 'sales', 'revenue' ] : [ 'conversions' ]) ] :
 				[ 'referrer', 'visitors', 'bounce_rate', ...( shouldLoadEcommerce ? [ 'sales', 'revenue' ] : [ 'conversions' ]) ],
 			columnsOptions: {
-				referrer: {
-					label: __( 'Referrer', 'burst-statistics' ),
-					default: true,
-					format: 'referrer',
+				source: {
+					label: __( 'Source', 'burst-statistics' ),
+					default: isLicenseValid,
+					format: 'source',
+					pro: true,
 					align: 'left',
 					group_by: true
 				},
 				source_category: {
 					label: __( 'Source category', 'burst-statistics' ),
-					default: false,
+					default: isLicenseValid,
 					format: 'source_category',
 					pro: true,
 					align: 'left',
 					group_by: true
 				},
-				source: {
-					label: __( 'Source', 'burst-statistics' ),
-					default: false,
-					format: 'source',
-					pro: true,
+				referrer: {
+					label: __( 'Referrer', 'burst-statistics' ),
+					default: ! isLicenseValid,
+					format: 'referrer',
 					align: 'left',
 					group_by: true
 				},
@@ -971,6 +972,7 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 		setSelectedConfig: setSelectedConfigStore,
 		getColumns: getColumnsStore,
 		setColumns: setColumnsStore,
+		rememberKnownColumns,
 		getSortConfig,
 		setSortConfig,
 		getParameterVariations,
@@ -999,7 +1001,7 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 		[ id, setParameterVariations ]
 	);
 
-	const configDetails = useMemo( () => config[selectedConfig], [ selectedConfig ]); // eslint-disable-line react-hooks/exhaustive-deps
+	const configDetails = useMemo( () => config[selectedConfig], [ selectedConfig, isLicenseValid ]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	const columnsOptions = useMemo( () => configDetails?.columnsOptions || {}, [ configDetails ]);
 
@@ -1016,6 +1018,19 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 	const [ columns, setColumnsState ] = useState( () => {
 		return getColumnsStore( preferenceKey, defaultColumns, columnsOptions );
 	});
+
+	// Re-sync column state without persisting when the table key or license status updates.
+	useEffect( () => {
+		const storedColumns = getColumnsStore( preferenceKey, defaultColumns, columnsOptions );
+
+		// Keep the current array when nothing changed, so mounting does not render twice.
+		setColumnsState( ( current ) => ( JSON.stringify( current ) === JSON.stringify( storedColumns ) ? current : storedColumns ) );
+	}, [ preferenceKey, isLicenseValid ]); // eslint-disable-line react-hooks/exhaustive-deps
+
+	// Record the existing columns for a legacy saved selection, without changing it.
+	useEffect( () => {
+		rememberKnownColumns( preferenceKey, Object.keys( columnsOptions ) );
+	}, [ preferenceKey, columnsOptions, rememberKnownColumns ]);
 
 	// Filter out pro columns if the license is not valid to prevent empty pro columns from showing on deactivation.
 	const activeColumns = useMemo( () => {
@@ -1056,9 +1071,6 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 	);
 
 	useEffect( () => {
-		const newColumns = getColumnsStore( preferenceKey, defaultColumns, columnsOptions );
-		setColumns( newColumns );
-
 		const savedSort = getSortConfig( preferenceKey, defaultSort );
 		if ( savedSort ) {
 			setSortFieldState( savedSort.fieldId );
@@ -1067,7 +1079,7 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 			setSortFieldState( 2 );
 			setSortDirectionState( 'desc' );
 		}
-	}, [ preferenceKey, setColumns, getColumnsStore, getSortConfig ]); // eslint-disable-line react-hooks/exhaustive-deps
+	}, [ preferenceKey, getSortConfig ]); // eslint-disable-line react-hooks/exhaustive-deps
 
 
 	const handleSort = useCallback(
@@ -1655,7 +1667,7 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 	const fileName = `${safeDomain}-${selectedConfig}-${startDate}-${endDate}`;
 
 	return (
-		<Block data-tour="data-table" id={id} className={ isInOverlay ? 'flex-1 min-h-0 group/root' : 'row-span-2 overflow-hidden @xl:col-span-6 group/root' }>
+		<Block feedbackId={id} data-tour="data-table" id={id} className={ isInOverlay ? 'flex-1 min-h-0 group/root' : 'row-span-2 overflow-hidden @xl:col-span-6 group/root' }>
 			<BlockHeading
 				className="border-b border-gray-200"
 				isReport={isReport}
@@ -1670,25 +1682,33 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 						disabled={[]}
 					/>
 				}
-				controls={
+				actions={
 					allowBlockFilters ? (
 						<>
 							{/* The expanded table reads its filters from the URL, which has no goal on the goals dashboard. */}
 							{ ! isInOverlay && ! isReport && ! focusConversions && (
-								<button
-									type="button"
-									className="inline-flex items-center justify-center rounded-md p-1.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
-									onClick={ handleExpand }
-									aria-label={ __( 'Expand table', 'burst-statistics' ) }
-									title={ __( 'Expand table', 'burst-statistics' ) }
-									data-tour="data-table-expand"
-								>
-									<Icon name="expand" size={ 14 } />
-								</button>
+								<ExpandTableButton onClick={ handleExpand } data-tour="data-table-expand" />
 							) }
 
+							{/* Sits with the expand button by the title, so the right side keeps the same controls as other tables. */}
+							{ isCampaignBuilderEnabled && (
+								<CampaignLazyErrorBoundary fallback={ null }>
+									<Suspense fallback={ null }>
+										<CampaignsCreateLinkButton
+											activeCampaignFilter={ filters?.utm_campaign || '' }
+											isInOverlay={ isInOverlay }
+										/>
+									</Suspense>
+								</CampaignLazyErrorBoundary>
+							) }
+						</>
+					) : undefined
+				}
+				controls={
+					allowBlockFilters ? (
+						<div className="flex items-center gap-4">
 							{configDetails?.searchable && (
-								<div data-tour="data-table-search" className="ml-auto flex items-center">
+								<div data-tour="data-table-search" className="flex items-center">
 									<SearchButton
 										value={filterText}
 										onChange={setFilterText}
@@ -1714,18 +1734,7 @@ const DataTableBlock = ( /** @type {BlockComponentProps} */ props ) => {
 									onExtraSectionChange={handleParamVariationsToggle}
 								/>
 							</div>
-
-							{ isCampaignBuilderEnabled && (
-								<CampaignLazyErrorBoundary fallback={ null }>
-									<Suspense fallback={ null }>
-										<CampaignsCreateLinkButton
-											activeCampaignFilter={ filters?.utm_campaign || '' }
-											isInOverlay={ isInOverlay }
-										/>
-									</Suspense>
-								</CampaignLazyErrorBoundary>
-							) }
-						</>
+						</div>
 					) : undefined
 				}
 			/>

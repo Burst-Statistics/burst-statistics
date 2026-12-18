@@ -2,6 +2,7 @@
 namespace Burst\Admin\Debug;
 
 use Burst\Admin\Admin_Options;
+use Burst\Admin\Filesystem;
 use Burst\Admin\Capability\Capability;
 use Burst\Admin\DB_Upgrade\DB_Upgrade;
 use Burst\Admin\DomainTypes\Admin_Option_Category;
@@ -35,6 +36,7 @@ class Debug {
 	 */
 	private const REDACTED_OPTIONS = [
 		'burst_buffer_dir_token',
+		'burst_gsc_service_account',
 		'burst_gsc_tokens',
 		'burst_share_tokens',
 		'burst_ai_crawler_cf_token',
@@ -146,7 +148,6 @@ class Debug {
 			'BURST_VERSION'              => defined( 'BURST_VERSION' ) ? BURST_VERSION : 'undefined',
 			'BURST_PRO'                  => defined( 'BURST_PRO' ) ? BURST_PRO : 'undefined',
 			'BURST_DO_NOT_UPDATE_GEO_IP' => defined( 'BURST_DO_NOT_UPDATE_GEO_IP' ) ? ( BURST_DO_NOT_UPDATE_GEO_IP ? 'true' : 'false' ) : 'undefined',
-			'BURST_HEADLESS_DOMAIN'      => defined( 'BURST_HEADLESS_DOMAIN' ) ? BURST_HEADLESS_DOMAIN : 'undefined',
 		];
 
 		$fields = [
@@ -815,12 +816,9 @@ class Debug {
 			return [];
 		}
 
-		global $wp_filesystem;
-
-		// initialize WP_Filesystem if not loaded.
-		if ( ! $wp_filesystem ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
-			WP_Filesystem();
+		$wp_filesystem = Filesystem::connect();
+		if ( null === $wp_filesystem ) {
+			return [];
 		}
 
 		$log_file = WP_CONTENT_DIR . '/debug.log';

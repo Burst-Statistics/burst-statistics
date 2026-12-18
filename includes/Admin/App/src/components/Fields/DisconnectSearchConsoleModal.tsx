@@ -5,6 +5,7 @@ import Modal from '@/components/Common/Modal';
 
 interface DisconnectSearchConsoleModalProps {
 	isOpen: boolean;
+	isServiceAccount?: boolean;
 	isDisconnecting: boolean;
 	onClose: () => void;
 	onDisconnect: ( revoke: boolean ) => void;
@@ -13,20 +14,26 @@ interface DisconnectSearchConsoleModalProps {
 /**
  * Confirmation modal letting administrators choose between disconnecting only
  * the current WordPress site or revoking the shared Google OAuth grant across
- * every site connected with the same Google account.
+ * every site connected with the same Google account. A service account
+ * connection has no shared grant, so it only offers to delete the stored key.
  *
  * @param {DisconnectSearchConsoleModalProps} props - Modal state and callbacks.
  * @return {JSX.Element} The disconnect confirmation modal.
  */
 const DisconnectSearchConsoleModal = ({
 	isOpen,
+	isServiceAccount = false,
 	isDisconnecting,
 	onClose,
 	onDisconnect
 }: DisconnectSearchConsoleModalProps ) => (
 	<Modal
 		title={ __( 'Disconnect Google Search Console?', 'burst-statistics' ) }
-		content={
+		content={ isServiceAccount ? (
+			<p className="text-text-gray">
+				{ __( 'Burst deletes the stored service account key from this site. You can reconnect at any time.', 'burst-statistics' ) }
+			</p>
+		) : (
 			<div className="flex flex-col gap-3">
 				<p className="text-text-gray">
 					{ __( 'Google shares access across every site connected with the same Google account. Choose what you want to disconnect:', 'burst-statistics' ) }
@@ -65,7 +72,7 @@ const DisconnectSearchConsoleModal = ({
 					) }
 				</p>
 			</div>
-		}
+		) }
 		isOpen={ isOpen }
 		onClose={ onClose }
 		footer={
@@ -81,9 +88,12 @@ const DisconnectSearchConsoleModal = ({
 					} }
 					disabled={ isDisconnecting }
 				>
-					{ __( 'Disconnect this site', 'burst-statistics' ) }
+					{ isServiceAccount ?
+						__( 'Disconnect', 'burst-statistics' ) :
+						__( 'Disconnect this site', 'burst-statistics' ) }
 				</ButtonInput>
-				<ButtonInput
+				{ ! isServiceAccount && (
+					<ButtonInput
 					btnVariant="danger"
 					onClick={ () => {
 						onDisconnect( true );
@@ -92,7 +102,8 @@ const DisconnectSearchConsoleModal = ({
 					disabled={ isDisconnecting }
 				>
 					{ __( 'Disconnect all sites', 'burst-statistics' ) }
-				</ButtonInput>
+					</ButtonInput>
+				) }
 			</>
 		}
 	/>

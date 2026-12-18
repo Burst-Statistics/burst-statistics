@@ -74,7 +74,7 @@ const NotFoundPagesBlock = memo( ({ className = '' }: NotFoundPagesBlockProps ) 
 	});
 
 	return (
-		<Block className={className}>
+		<Block feedbackId="not_found_pages" className={className}>
 			<BlockHeading
 				className="border-b border-gray-200"
 				isLoading={isLoading}

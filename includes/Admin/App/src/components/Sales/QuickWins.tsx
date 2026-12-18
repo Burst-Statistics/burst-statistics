@@ -10,13 +10,14 @@ import { BlockHeading } from '@/components/Blocks/BlockHeading';
 import { BlockContent } from '@/components/Blocks/BlockContent';
 import getQuickWins from '@/api/getQuickWins';
 import Icon from '@/utils/Icon';
-import { Root, Trigger, Content, Close } from '@radix-ui/react-popover';
 import { useMemo } from 'react';
 import { doAction } from '@/utils/api';
 import { toast } from '@/utils/toast';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatUnixToDate } from '@/utils/formatting';
 import Tooltip from '@/components/Common/Tooltip';
+import OpportunityCard from '@/components/Common/OpportunityCard';
+import type { OpportunityItem } from '@/utils/opportunities';
 
 type QuickWinsKeys = 'critical' | 'opportunity' | 'recommended';
 
@@ -41,21 +42,6 @@ interface QuickWinsData {
 
 const blockContentProps = {
 	className: 'p-0'
-};
-
-const iconMap = {
-	critical: {
-		icon: 'zap',
-		backgroundColor: 'bg-red'
-	},
-	opportunity: {
-		icon: 'sun',
-		backgroundColor: 'bg-green'
-	},
-	recommended: {
-		icon: 'bulb',
-		backgroundColor: 'bg-blue'
-	}
 };
 
 /**
@@ -119,7 +105,9 @@ const QuickWins = (): JSX.Element => {
 					__( 'An error occurred', 'burst-statistics' )
 			);
 		},
-		onSuccess: () => {} // eslint-disable-line @typescript-eslint/no-empty-function
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: [ 'opportunities' ] });
+		}
 	});
 
 	const snoozeMutation = useMutation({
@@ -166,7 +154,9 @@ const QuickWins = (): JSX.Element => {
 					__( 'An error occurred', 'burst-statistics' )
 			);
 		},
-		onSuccess: () => {} // eslint-disable-line @typescript-eslint/no-empty-function
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: [ 'opportunities' ] });
+		}
 	});
 
 	const quickWinsData = quickWinsQuery.data || {
@@ -212,7 +202,7 @@ const QuickWins = (): JSX.Element => {
 	};
 
 	return (
-		<Block className="row-span-2 overflow-hidden @xl:col-span-6">
+		<Block feedbackId="quick_wins" className="row-span-2 overflow-hidden @xl:col-span-6">
 			<BlockHeading {...blockHeadingProps} />
 
 			<BlockContent {...blockContentProps}>
@@ -223,25 +213,21 @@ const QuickWins = (): JSX.Element => {
 				) : quickWinsData.quickWins &&
 				0 < quickWinsData.quickWins.length ? (
 
-					<div className="flex h-full flex-col overflow-y-auto overflow-x-hidden max-h-96">
+					<div className="grid grid-cols-1 gap-3 content-start overflow-y-auto overflow-x-hidden max-h-96 p-4">
 						<AnimatePresence>
 							{quickWinsData.quickWins.map( ( quickWin ) => {
 								if ( ! quickWin.type ) {
 									return null;
 								}
 
-								const {
-									type,
-									key,
-									message,
-									recommendation,
-									url,
-									title
-								} = quickWin;
+								const opportunityItem: OpportunityItem = {
+									...quickWin,
+									source: 'sales'
+								};
 
 								return (
 									<motion.div
-										key={`${type}_${key}`}
+										key={`${quickWin.type}_${quickWin.key}`}
 										variants={quickWinVariants}
 										initial="hidden"
 										animate="visible"
@@ -250,122 +236,15 @@ const QuickWins = (): JSX.Element => {
 											duration: 0.3,
 											ease: 'easeInOut'
 										}}
-										className="border-t border-gray-200 p-6 group"
 									>
-										<div className="flex items-start justify-between mb-4">
-											<div className="flex flex-col gap-2">
-												<div className="flex items-center gap-3">
-													{iconMap[type] && (
-														<Icon
-															name={
-																iconMap[type]
-																	.icon
-															}
-															color="white"
-															size={25}
-															className={`rounded-full p-1 ${iconMap[type].backgroundColor}`}
-														/>
-													)}
-
-													<h3 className="text-md font-semibold">
-														{title}
-													</h3>
-												</div>
-
-												<p className="text-base text-text-gray-light">
-													{message}
-												</p>
-											</div>
-
-											<Root>
-												<Trigger asChild>
-													<motion.button
-														whileHover={{
-															scale: 1.05
-														}}
-														className="opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100 burst-button burst-button--secondary rounded-full bg-gray-200 border border-gray-300 p-1 transition-all duration-200 ease-out"
-													>
-														<Icon
-															size={24}
-															name="ellipsis"
-														/>
-													</motion.button>
-												</Trigger>
-
-												<Content
-													sideOffset={5}
-													align="end"
-													className="z-50 min-w-[280px] max-w-[600px] rounded-lg border border-gray-200 bg-white p-0 shadow-xl"
-													hideWhenDetached={true}
-												>
-													<Close asChild>
-														<button
-															className="w-full px-6 py-3 text-left text-sm font-medium text-text-gray hover:bg-gray-100 transition-colors"
-															onClick={() =>
-																dismissMutation.mutate(
-																	key
-																)
-															}
-														>
-															{__(
-																'Dismiss',
-																'burst-statistics'
-															)}
-														</button>
-													</Close>
-
-													<Close asChild>
-														<button
-															className="w-full px-6 py-3 text-left text-sm font-medium text-text-gray hover:bg-gray-100 transition-colors"
-															onClick={() =>
-																snoozeMutation.mutate(
-																	key
-																)
-															}
-														>
-															{__(
-																'Snooze for 30 days',
-																'burst-statistics'
-															)}
-														</button>
-													</Close>
-												</Content>
-											</Root>
-										</div>
-
-										{recommendation && (
-											<div className="items-center bg-blue-50 pt-2 pb-2 pl-3 pr-3 rounded flex gap-3">
-												<Icon
-													name="graph"
-													color="blue"
-													size={24}
-												/>
-
-												<p className="flex-1 text-sm font-semibold text-text-black">
-													{recommendation}
-												</p>
-
-												{url && (
-													<a
-														href={url}
-														target="_blank"
-														rel="noopener noreferrer"
-														className="shrink-0 text-base font-semibold text-text-black-light flex gap-1 items-center"
-													>
-														{__(
-															'Read our guide',
-															'burst-statistics'
-														)}
-														<Icon
-															name="right-arrow"
-															color="black-light"
-															size={24}
-															className="inline-block"
-														/>
-													</a>
-												)}
-											</div>
-										)}
+										<OpportunityCard
+											item={opportunityItem}
+											defaultExpanded={true}
+											showBadge={false}
+											isBusy={dismissMutation.isPending || snoozeMutation.isPending}
+											onDismiss={( item ) => dismissMutation.mutate( item.key )}
+											onSnooze={( item ) => snoozeMutation.mutate( item.key )}
+										/>
 									</motion.div>
 								);
 							})}

@@ -3,12 +3,12 @@ import { __ } from '@wordpress/i18n';
 import { ResponsivePie } from '@nivo/pie';
 import { Block } from '@/components/Blocks/Block';
 import { BlockHeading } from '@/components/Blocks/BlockHeading';
+import { ExpandTableButton } from '@/components/Blocks/ExpandTableButton';
 import { BlockContent } from '@/components/Blocks/BlockContent';
 import ButtonInput from '@/components/Inputs/ButtonInput';
 import { useBlockConfig } from '@/hooks/useBlockConfig';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import useLicenseData from '@/hooks/useLicenseData';
-import Icon from '@/utils/Icon';
 import { ChartTooltip } from '@/components/Common/ChartTooltip';
 import { burst_get_website_url } from '@/utils/lib';
 import { formatNumber, formatPercentage } from '@/utils/formatting';
@@ -322,26 +322,13 @@ const SourcesBlock = ( props ) => {
 
 	return (
 		<>
-			<Block className="row-span-2 @lg:col-span-6 @xl:col-span-3" data-tour="sources-block">
+			<Block feedbackId="sources" className="row-span-2 @lg:col-span-6 @xl:col-span-3" data-tour="sources-block">
 				<BlockHeading
 					title={__( 'Traffic sources', 'burst-statistics' )}
 					isReport={isReport}
 					reportBlockIndex={index}
 					isLoading={sourcesOverTimeQuery.isFetching}
-					controls={
-						<>
-							<button
-								type="button"
-								className="inline-flex items-center justify-center rounded-md p-1.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
-								onClick={handleOpenRawModal}
-								aria-label={__( 'Expand table', 'burst-statistics' )}
-								title={__( 'Expand table', 'burst-statistics' )}
-							>
-								<Icon name="expand" size={14} />
-							</button>
-							<div className="ml-auto" />
-						</>
-					}
+					actions={<ExpandTableButton onClick={handleOpenRawModal} />}
 				/>
 				<BlockContent className="px-0 py-0">
 					{ ! selectedCategoryId && (

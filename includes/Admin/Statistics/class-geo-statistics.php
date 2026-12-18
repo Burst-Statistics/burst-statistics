@@ -26,7 +26,7 @@ class Geo_Statistics {
 	 *
 	 * @var string
 	 */
-	public const BUILD = '3.7.7';
+	public const BUILD = '3.7.8';
 
 	/**
 	 * Register the geo hooks.

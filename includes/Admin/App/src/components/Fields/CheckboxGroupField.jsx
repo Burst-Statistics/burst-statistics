@@ -5,9 +5,10 @@ import { createFieldComponent } from '@/components/Fields/fieldHelpers';
  * CheckboxGroupField component
  */
 const CheckboxGroupField = createFieldComponent( CheckboxGroupInput, {
-	customizeInputProps: ( inputProps, { label }) => ({
+	customizeInputProps: ( inputProps, { label, props }) => ({
 		...inputProps,
-		label
+		label,
+		optionDescriptions: props?.setting?.option_descriptions
 	})
 });
 

@@ -85,7 +85,7 @@ const TodayBlock = () => {
 	}
 
 	return (
-		<Block className="row-span-2 @lg:col-span-6 @xl:col-span-3 overflow-hidden" data-tour="today-block">
+		<Block feedbackId="today" className="row-span-2 @lg:col-span-6 @xl:col-span-3 overflow-hidden" data-tour="today-block">
 			<BlockHeading
 				title={__( 'Today', 'burst-statistics' )}
 				controls={undefined}
