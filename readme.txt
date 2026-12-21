@@ -88,6 +88,12 @@ Optimized database queries. A tiny tracking script under 4 KB. No external depen
 * Compare periods to spot trends
 * Get notified when tracking does not work
  
+**Works with AI assistants**
+ 
+* Let AI assistants and automation tools read your statistics through the WordPress Abilities API
+* Connect Claude or another MCP client through the WordPress MCP Adapter
+* Off by default, turn it on under Settings > Integrations
+ 
 = A WordPress-native Google Analytics alternative =
  
 If you've outgrown Google Analytics, or never wanted GA4 in the first place, Burst is built for you. As a [Google Analytics alternative](https://burst-statistics.com/guides/google-analytics-alternative-why-burst-is-better-for-wordpress/?utm_source=wordpress.org&utm_medium=readme&utm_campaign=burst-readme&utm_content=ga-alternative-intro), Burst trades GA4's complexity for clarity. You get the metrics that matter on a single dashboard, without sampling, without data thresholding, and without sending your visitors through Google's ad network.
@@ -125,6 +131,7 @@ Burst works for any WordPress site, but we've built specific solutions for the f
  
 * [UTM campaign tracking](https://burst-statistics.com/features/utm-campaign-tracking/?utm_source=wordpress.org&utm_medium=readme&utm_campaign=burst-readme&utm_content=feature-utm), see which marketing efforts drive results
 * [Geographic data](https://burst-statistics.com/features/geographic-insights/?utm_source=wordpress.org&utm_medium=readme&utm_campaign=burst-readme&utm_content=feature-geo), country and city-level visitor insights
+* AI crawler tracking, see which AI crawlers visit your site and which pages they read, also from your server access logs or Cloudflare
 * Advanced filtering, segment data by any dimension
 * Data archiving settings, keep your database lean automatically
 * Priority support, direct contact with our developers
@@ -287,6 +294,14 @@ No. Burst is built for performance with optimized database queries, a minimal tr
 = Does Burst work with WooCommerce? =
  
 Yes. Basic pageview tracking works in the free version. For full WooCommerce analytics, revenue tracking, product performance and sales attribution, you'll need [Burst Pro Business](https://burst-statistics.com/for/woocommerce/?utm_source=wordpress.org&utm_medium=readme&utm_campaign=burst-readme&utm_content=faq-woocommerce).
+ 
+= Can I see which AI crawlers visit my site? =
+ 
+Yes, with Burst Pro. AI crawler tracking shows which AI crawlers, such as GPTBot and ClaudeBot, visit your site and which pages they read. Most of them don't run JavaScript, so Burst counts them on the server and can import them from your access logs or Cloudflare.
+ 
+= Can AI assistants read my Burst statistics? =
+ 
+Yes, in the free version. Burst registers its statistics as WordPress abilities, so AI assistants connected through the WordPress MCP Adapter can answer questions about your traffic. Turn it on under Settings > Integrations. It needs WordPress 6.9 or later.
  
 = How do I migrate from another analytics plugin? =
  
