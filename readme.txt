@@ -290,7 +290,7 @@ Yes. Basic pageview tracking works in the free version. For full WooCommerce ana
  
 = How do I migrate from another analytics plugin? =
  
-Install and activate Burst, it starts tracking immediately. Historical data from other plugins can't be imported, but you can run both side-by-side during a transition period.
+Install and activate Burst, it starts tracking immediately. To bring your history along, go to Settings > Data and import it from Google Analytics 4, WP Statistics, Matomo, Koko Analytics, Independent Analytics, Statify, Slimstat, Plausible, Fathom or Jetpack. The import stops at the day Burst started tracking, so nothing is counted twice.
  
 = Is it possible to install Burst Statistics with Composer? =
  
